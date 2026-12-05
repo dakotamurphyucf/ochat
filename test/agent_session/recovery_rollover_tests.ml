@@ -492,7 +492,8 @@ let%expect_test "selected foreground tools use the real preparation and original
              assert (Scope.equal receipt.intent.expected.scope scope);
              (match receipt.intent.requester with
               | Native _ -> ()
-              | Operator _ | Operator_checkpoint _ | Automatic _ -> failwith "wrong requester");
+              | Operator _ | Operator_checkpoint _ | Automatic _ ->
+                failwith "wrong requester");
              let windows = Option.value_exn state.recovery_windows in
              assert (
                Scope.equal
@@ -700,7 +701,11 @@ let%expect_test "checkpoint admission is durable without partially installing it
         |> Option.value_exn
       in
       let submit actor request =
-        Actor.publish_context_checkpoint_rollover actor ~actor:proof ~authorize:allow request
+        Actor.publish_context_checkpoint_rollover
+          actor
+          ~actor:proof
+          ~authorize:allow
+          request
       in
       let fault_observed = ref false in
       let before_commit (candidate : A.Session_state.t) =
@@ -711,80 +716,125 @@ let%expect_test "checkpoint admission is durable without partially installing it
         | Some { status = Terminal (Committed _); _ } ->
           fault_observed := true;
           Error
-            (P.Error.create Interrupted ~message:"fixture interrupted the checkpoint commit" ~retryable:true ())
+            (P.Error.create
+               Interrupted
+               ~message:"fixture interrupted the checkpoint commit"
+               ~retryable:true
+               ())
         | _ -> Ok ()
       in
       let request, selected, note =
-        Storage.new_session env sw workspace Identity.owner ~name:"canonical-cut" ~before_commit
+        Storage.new_session
+          env
+          sw
+          workspace
+          Identity.owner
+          ~name:"canonical-cut"
+          ~before_commit
           (fun actor persistence _journal ->
-            let attachment_id = Identity.attach actor Owner_read_write in
-            let scope = enable actor ~attachment_id in
-            let writer = Identity.access proof ~attachment_id () in
-            let note =
-              let receipt =
-                Identity.mutate actor writer "retained-note" (Identity.create "original retained note")
-                |> protocol_ok
-              in
-              receipt.selection
-            in
-            let observed () = Actor.state actor |> protocol_ok in
-            let expected =
-              R.Expected.create scope ~revision:(observed ()).counters.revision
-              |> protocol_ok
-            in
-            set_manual actor;
-            let selected =
-              Actor.record_context_checkpoint actor ~actor:proof ~attachment_id ~authorize:allow
-                expected ~notes:[ note ]
-              |> protocol_ok
-            in
-            Actor.set_context_capacity_host actor Capacity.Host.off |> protocol_ok;
-            let expected = W.Basis.create scope ~revision:(observed ()).counters.revision |> protocol_ok in
-            let request : W.Checkpoint_request.t = { expected; attachment_id; key } in
-            let denied = Identity.proof [ Send_messages ] in
-            Identity.expect_error Permission_denied
-              (Actor.publish_context_checkpoint_rollover actor ~actor:denied ~authorize:allow request);
-            Identity.expect_error Interrupted (submit actor request);
-            assert !fault_observed;
-            let state = observed () in
-            let receipt = original state in
-            require_pending receipt;
-            assert (Scope.equal scope (L.active (Option.value_exn state.recovery_windows) |> L.Window.scope));
-            assert (Int64.equal state.counters.revision (Int64.succ expected.revision));
-            let reusable = R.checkpoint (Option.value_exn state.recovery_rollover) |> Option.value_exn in
-            assert (R.Checkpoint.equal selected reusable);
-            let proof = Option.value_exn receipt.intent.checkpoint in
-            assert (List.is_empty (R.Checkpoint.notes proof));
-            let snapshot =
-              A.Session_persistence.Restored.state_document (A.Session_persistence.restored persistence)
-              |> A.Session_state_document.encode ~limits:document_limits
-              |> document_ok
-            in
-            assert (List.mem (Document_schema.Document.required_semantics snapshot)
-                      P.Session_storage_semantics.recovery_checkpoint_rollover ~equal:String.equal);
-            request, selected, note)
+             let attachment_id = Identity.attach actor Owner_read_write in
+             let scope = enable actor ~attachment_id in
+             let writer = Identity.access proof ~attachment_id () in
+             let note =
+               let receipt =
+                 Identity.mutate
+                   actor
+                   writer
+                   "retained-note"
+                   (Identity.create "original retained note")
+                 |> protocol_ok
+               in
+               receipt.selection
+             in
+             let observed () = Actor.state actor |> protocol_ok in
+             let expected =
+               R.Expected.create scope ~revision:(observed ()).counters.revision
+               |> protocol_ok
+             in
+             set_manual actor;
+             let selected =
+               Actor.record_context_checkpoint
+                 actor
+                 ~actor:proof
+                 ~attachment_id
+                 ~authorize:allow
+                 expected
+                 ~notes:[ note ]
+               |> protocol_ok
+             in
+             Actor.set_context_capacity_host actor Capacity.Host.off |> protocol_ok;
+             let expected =
+               W.Basis.create scope ~revision:(observed ()).counters.revision
+               |> protocol_ok
+             in
+             let request : W.Checkpoint_request.t = { expected; attachment_id; key } in
+             let denied = Identity.proof [ Send_messages ] in
+             Identity.expect_error
+               Permission_denied
+               (Actor.publish_context_checkpoint_rollover
+                  actor
+                  ~actor:denied
+                  ~authorize:allow
+                  request);
+             Identity.expect_error Interrupted (submit actor request);
+             assert !fault_observed;
+             let state = observed () in
+             let receipt = original state in
+             require_pending receipt;
+             assert (
+               Scope.equal
+                 scope
+                 (L.active (Option.value_exn state.recovery_windows) |> L.Window.scope));
+             assert (Int64.equal state.counters.revision (Int64.succ expected.revision));
+             let reusable =
+               R.checkpoint (Option.value_exn state.recovery_rollover) |> Option.value_exn
+             in
+             assert (R.Checkpoint.equal selected reusable);
+             let proof = Option.value_exn receipt.intent.checkpoint in
+             assert (List.is_empty (R.Checkpoint.notes proof));
+             let snapshot =
+               A.Session_persistence.Restored.state_document
+                 (A.Session_persistence.restored persistence)
+               |> A.Session_state_document.encode ~limits:document_limits
+               |> document_ok
+             in
+             assert (
+               List.mem
+                 (Document_schema.Document.required_semantics snapshot)
+                 P.Session_storage_semantics.recovery_checkpoint_rollover
+                 ~equal:String.equal);
+             request, selected, note)
       in
-      Storage.reopen_session env sw workspace Identity.owner ~name:"canonical-cut"
+      Storage.reopen_session
+        env
+        sw
+        workspace
+        Identity.owner
+        ~name:"canonical-cut"
         (fun actor _ ->
-          let state = Actor.state actor |> protocol_ok in
-          require_pending (original state);
-          assert
-            (R.checkpoint (Option.value_exn state.recovery_rollover)
+           let state = Actor.state actor |> protocol_ok in
+           require_pending (original state);
+           assert (
+             R.checkpoint (Option.value_exn state.recovery_rollover)
              |> Option.exists ~f:(R.Checkpoint.equal selected));
-          let attachment_id = Identity.attach actor Owner_read_write in
-          let writer = Identity.access proof ~attachment_id () in
-          ignore
-            (Identity.mutate actor writer "advance-after-interrupt" (Identity.append note "new note revision")
-             |> protocol_ok);
-          let replay = { request with attachment_id } in
-          let failed = submit actor replay |> protocol_ok in
-          (match failed.outcome with
-           | Failed Basis_changed -> ()
-           | _ -> failwith "original intent followed the changed journal basis");
-          assert (W.Receipt.equal failed (submit actor replay |> protocol_ok));
-          let state = Actor.state actor |> protocol_ok in
-          let windows = Option.value_exn state.recovery_windows in
-          assert (List.length (L.windows windows) = 1);
-          assert (Scope.equal request.expected.scope (L.active windows |> L.Window.scope)))));
+           let attachment_id = Identity.attach actor Owner_read_write in
+           let writer = Identity.access proof ~attachment_id () in
+           ignore
+             (Identity.mutate
+                actor
+                writer
+                "advance-after-interrupt"
+                (Identity.append note "new note revision")
+              |> protocol_ok);
+           let replay = { request with attachment_id } in
+           let failed = submit actor replay |> protocol_ok in
+           (match failed.outcome with
+            | Failed Basis_changed -> ()
+            | _ -> failwith "original intent followed the changed journal basis");
+           assert (W.Receipt.equal failed (submit actor replay |> protocol_ok));
+           let state = Actor.state actor |> protocol_ok in
+           let windows = Option.value_exn state.recovery_windows in
+           assert (List.length (L.windows windows) = 1);
+           assert (Scope.equal request.expected.scope (L.active windows |> L.Window.scope)))));
   [%expect {| |}]
 ;;

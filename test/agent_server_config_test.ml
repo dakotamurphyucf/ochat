@@ -28,8 +28,10 @@ let with_fixture ?(tokens = [ "test-token" ]) f =
         let record token =
           let digest = Digestif.SHA256.(digest_string token |> to_hex) in
           sprintf
-            "((token_sha256 %s) (principal_id %s) (scopes (diagnostics.read)) (attributes ()) (expires_at none))"
-            digest (Agent_protocol.Id.Principal.to_string principal)
+            "((token_sha256 %s) (principal_id %s) (scopes (diagnostics.read)) \
+             (attributes ()) (expires_at none))"
+            digest
+            (Agent_protocol.Id.Principal.to_string principal)
         in
         Eio.Path.save
           ~create:(`Exclusive 0o600)

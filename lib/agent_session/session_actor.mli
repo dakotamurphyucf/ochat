@@ -883,7 +883,9 @@ module Recovery_history_access : sig
   val list_native_windows
     :  native_read
     -> Agent_protocol.Page.Request.t
-    -> (Agent_protocol.Recovery_query.Summary.t Agent_protocol.Page.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_query.Summary.t Agent_protocol.Page.t
+         , Agent_protocol.Error.t )
+         result
 end
 
 (** Observes accepted State through this Actor's mailbox. May yield. The host
@@ -4186,7 +4188,9 @@ module Recovery_note_shares : sig
     -> access:Recovery_note_access.t
     -> check_owner:check_owner
     -> Agent_protocol.Recovery_note_share_control.Path.t option
-    -> (Agent_protocol.Recovery_note_share_control.Metadata.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_note_share_control.Metadata.t
+         , Agent_protocol.Error.t )
+         result
 
   (** Nonyielding final response check on this actor's creating domain. *)
   val check_management_now
@@ -4225,7 +4229,9 @@ module Recovery_note_shares : sig
     -> (Recovery_note_share.Receipt.t, Agent_protocol.Error.t) result
 
   val current_target
-    : actor -> check_owner:check_owner -> (target, Agent_protocol.Error.t) result
+    :  actor
+    -> check_owner:check_owner
+    -> (target, Agent_protocol.Error.t) result
 
   val target_incarnation : target -> Recovery_note_share.Incarnation.t
   val check_target : target -> (unit, Agent_protocol.Error.t) result
@@ -4241,7 +4247,11 @@ module Recovery_note_shares : sig
     :  actor
     -> access:Recovery_note_access.t
     -> check_owner:check_owner
-    -> ((Recovery_note_share.Incarnation.t * Agent_protocol.Recovery_note_delivery_control.Issued.t) list, Agent_protocol.Error.t) result
+    -> ( (Recovery_note_share.Incarnation.t
+         * Agent_protocol.Recovery_note_delivery_control.Issued.t)
+           list
+         , Agent_protocol.Error.t )
+         result
 
   (** A false checked result proves the row cannot become visible. Errors
       describe unknown custody and are never used for routing cleanup. *)
@@ -4293,6 +4303,7 @@ module Recovery_note_shares : sig
     -> now:(unit -> Agent_protocol.Timestamp.t)
     -> Recovery_note_share.Reference.t
     -> (disclosure, Agent_protocol.Error.t) result
+
   val check_recipient
     :  actor
     -> access:Recovery_note_access.t

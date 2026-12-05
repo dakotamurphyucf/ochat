@@ -106,13 +106,16 @@ let owned_note_method name =
 ;;
 
 let owned_note_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:1024 ~max_nodes:1536
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:1024
+    ~max_nodes:1536
     Agent_protocol.Recovery_note_read.max_envelope_bytes
 ;;
 
 let recovery_method name =
-  owned_note_method name ||
-  String.equal name Agent_protocol.Recovery_query.Enable.method_name
+  owned_note_method name
+  || String.equal name Agent_protocol.Recovery_query.Enable.method_name
   || String.equal name Agent_protocol.Recovery_query.List_windows.method_name
   || String.equal name Agent_protocol.Recovery_history_request.method_name
   || String.equal name Agent_protocol.Recovery_text_range.method_name
@@ -122,22 +125,32 @@ let recovery_method name =
 
 let recovery_control_method name =
   let module R = Agent_protocol.Recovery_rollover_control in
-  String.equal name R.Inspect.method_name || String.equal name R.Request.method_name
+  String.equal name R.Inspect.method_name
+  || String.equal name R.Request.method_name
   || String.equal name R.Checkpoint_request.method_name
   || String.equal name Agent_protocol.Recovery_followup.method_name
   || String.equal name Agent_protocol.Recovery_context_facts.method_name
 ;;
 
 let recovery_note_share_method method_ =
-  List.mem Agent_protocol.Recovery_note_share_control.Request.methods method_ ~equal:String.equal
+  List.mem
+    Agent_protocol.Recovery_note_share_control.Request.methods
+    method_
+    ~equal:String.equal
 ;;
 
 let recovery_note_delivery_method method_ =
-  List.mem Agent_protocol.Recovery_note_delivery_control.Request.methods method_ ~equal:String.equal
+  List.mem
+    Agent_protocol.Recovery_note_delivery_control.Request.methods
+    method_
+    ~equal:String.equal
 ;;
 
 let recovery_note_delivery_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:4096 ~max_nodes:8192
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:4096
+    ~max_nodes:8192
     Agent_protocol.Recovery_note_delivery_control.max_envelope_bytes
 ;;
 
@@ -146,28 +159,44 @@ let recovery_note_shared_read_method method_ =
 ;;
 
 let recovery_note_share_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:48 ~max_nodes:96
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:48
+    ~max_nodes:96
     Agent_protocol.Recovery_note_share_control.max_envelope_bytes
 ;;
 
 let recovery_control_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:108 ~max_nodes:220
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:108
+    ~max_nodes:220
     Agent_protocol.Recovery_rollover_control.max_envelope_bytes
 ;;
 
 let recovery_envelope_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:516 ~max_nodes:1032
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:516
+    ~max_nodes:1032
     (Agent_protocol.Recovery_query.max_page_bytes + 512)
 ;;
 
 let history_envelope_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:2052 ~max_nodes:65544
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:2052
+    ~max_nodes:65544
     (Agent_protocol.Recovery_query.max_page_bytes + 512)
 ;;
 
 (* A UTF-8 byte can expand to six JSON bytes when escaped. *)
 let text_range_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:64 ~max_nodes:128 ((6 * Agent_protocol.History_text.max_slice_bytes) + 512)
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:64
+    ~max_nodes:128
+    ((6 * Agent_protocol.History_text.max_slice_bytes) + 512)
 ;;
 
 let asset_read_limits =
@@ -189,7 +218,8 @@ let operator_query_limits method_ =
   then Some ("Recovery", asset_read_limits)
   else if recovery_control_method method_
   then Some ("Recovery", recovery_control_limits)
-  else if owned_note_method method_ then Some ("Recovery note", owned_note_limits)
+  else if owned_note_method method_
+  then Some ("Recovery note", owned_note_limits)
   else if recovery_note_shared_read_method method_
   then
     Some
@@ -293,10 +323,7 @@ let run_command t ?actor ?on_release ~context command =
   Command_handler.handle t.handler ?actor ?on_release ~context ~inference_budget command
 ;;
 
-let dispatch_command t ?actor ~context command =
-  run_command t ?actor ~context command
-;;
-
+let dispatch_command t ?actor ~context command = run_command t ?actor ~context command
 let decode method_ params = Agent_protocol.Command.of_method_and_params ~method_ ~params
 
 let inference_method method_ =

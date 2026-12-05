@@ -277,7 +277,14 @@ module Input = struct
 
   let receipt ~entry ~actor ~authorize ~session intent =
     let open Result.Let_syntax in
-    let%bind response = read ~entry ~actor ~authorize ~session (I.Query.Receipt (I.Receipt_query.of_intent intent)) in
+    let%bind response =
+      read
+        ~entry
+        ~actor
+        ~authorize
+        ~session
+        (I.Query.Receipt (I.Receipt_query.of_intent intent))
+    in
     match response with
     | Receipt receipt -> Ok receipt
     | Offer _ -> Error (P.Error.invalid_request "unexpected Goal input observation")

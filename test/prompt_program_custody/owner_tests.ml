@@ -12,7 +12,9 @@ let%test_module "actual prompt and retained-child custody owners" =
     module Store = Agent_store.Prompt_artifact_store
     module Protocol = Agent_protocol
     module Contract = Chatml.Chatml_compiler_contract
-    module Prompt_program_custody = Prompt_program_custody_test_support.Prompt_program_custody
+
+    module Prompt_program_custody =
+      Prompt_program_custody_test_support.Prompt_program_custody
 
     let ok = function
       | Ok value -> value

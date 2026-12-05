@@ -682,8 +682,7 @@ let advance_snapshots env environment fixture connection session =
   let rec await_pruned () =
     let after = snapshot_files environment fixture session in
     match after with
-    | [ _; _ ] when not (List.exists before ~f:(List.mem after ~equal:String.equal)) ->
-      ()
+    | [ _; _ ] when not (List.exists before ~f:(List.mem after ~equal:String.equal)) -> ()
     | _ ->
       Eio.Time.sleep (Eio.Stdenv.clock env) 0.05;
       await_pruned ()

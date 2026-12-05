@@ -193,10 +193,7 @@ let card mounted model access ~compact ~name (card : Model.card) =
          ; Border_color Theme.line
          ; Background (Background.solid Theme.canvas)
          ])
-    ([ identity
-     ; muted (target ^ " · " ^ name)
-     ; muted (origin ^ time run.created_at)
-     ]
+    ([ identity; muted (target ^ " · " ^ name); muted (origin ^ time run.created_at) ]
      @ (match run.lifecycle with
         | Terminal _ -> [ muted ("Ended " ^ time run.updated_at) ]
         | Admitted | Active | Waiting _ -> [])

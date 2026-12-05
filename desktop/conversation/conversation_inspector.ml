@@ -476,7 +476,14 @@ let pane
         ~style:
           (style [ Direction Column; Grow 1.; Min_height (px 0.); Padding_top (px 46.) ])
         [ tabs t ~width ~resources
-        ; panel t ~resources ~activity ~section_rows ~controls ~configuration ~prompt_upgrade
+        ; panel
+            t
+            ~resources
+            ~activity
+            ~section_rows
+            ~controls
+            ~configuration
+            ~prompt_upgrade
         ; header
         ]
     ]

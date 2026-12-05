@@ -128,7 +128,8 @@ let read_archived_state work handle reference ~max_frame_bytes =
   result
 ;;
 
-let read_archive_history work handle state (root : Ledger.Source.archive) ~max_frame_bytes =
+let read_archive_history work handle state (root : Ledger.Source.archive) ~max_frame_bytes
+  =
   let open Result.Let_syntax in
   let%bind reference =
     archive_reference

@@ -4123,7 +4123,9 @@ let test_goal_operator env environment =
   let fs = Eio.Stdenv.fs env in
   let configuration =
     Config_fixture.configuration fixture ()
-    |> String.substr_replace_first ~pattern:"(tool_default deny)" ~with_:"(tool_default allow)"
+    |> String.substr_replace_first
+         ~pattern:"(tool_default deny)"
+         ~with_:"(tool_default allow)"
   in
   Eio.Path.save
     ~create:(`Or_truncate 0o600)
@@ -4294,7 +4296,7 @@ let test_fresh_authored_run env environment =
         ~environment_overrides
         ~readiness_seconds:45.
         (fun daemon _health ->
-          Fresh_run_conformance.check_reopen ~sw ~env ~fixture ~daemon retained));
+           Fresh_run_conformance.check_reopen ~sw ~env ~fixture ~daemon retained));
     if not (Int.equal (Provider.request_count provider) 1)
     then fail "receipt-only host reopen invoked the provider")
 ;;

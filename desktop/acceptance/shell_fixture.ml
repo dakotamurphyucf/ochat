@@ -112,9 +112,7 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
           ~f:(fun (selected : Workbench.Route.selection) ->
             "Agent Studio from " ^ label selected.reference)
       in
-      let back =
-        Option.map context.return_to_origin ~f:(button "Return to session")
-      in
+      let back = Option.map context.return_to_origin ~f:(button "Return to session") in
       content title (View.column (View.text title :: Option.to_list back))
     in
     fun ~layout:_ ~resources:_ ->

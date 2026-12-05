@@ -509,16 +509,23 @@ let project_result principal = function
   | Recovery_note_delivery response as value ->
     let has_required_scope =
       has principal View_session_transcript
-      && (match response with
-          | Received _ -> true
-          | Observed_recipient _ | Delivered _ | Issued _ -> has principal Manage_grants)
+      &&
+      match response with
+      | Received _ -> true
+      | Observed_recipient _ | Delivered _ | Issued _ -> has principal Manage_grants
     in
     operator_result value ~has_required_scope
   | Recovery_note_shares _ as value ->
     operator_result
       value
-      ~has_required_scope:(has principal View_session_transcript && has principal Manage_grants)
-  | (Recovery_enable _ | Recovery_rollover _ | Recovery_checkpoint_rollover _ | Recovery_followup _ | Goal_control _ | Recurrence_control _) as value ->
+      ~has_required_scope:
+        (has principal View_session_transcript && has principal Manage_grants)
+  | ( Recovery_enable _
+    | Recovery_rollover _
+    | Recovery_checkpoint_rollover _
+    | Recovery_followup _
+    | Goal_control _
+    | Recurrence_control _ ) as value ->
     operator_result
       value
       ~has_required_scope:

@@ -152,7 +152,14 @@ let require_previous connection scope =
   | _ -> Fixture.fail "stale checkpoint unexpectedly changed the active window"
 ;;
 
-let write_and_register ?(body = note_body) ?(before_checkpoint = ignore) request ~start scope ~id =
+let write_and_register
+      ?(body = note_body)
+      ?(before_checkpoint = ignore)
+      request
+      ~start
+      scope
+      ~id
+  =
   let first = request start in
   require (Set.mem (tools first) checkpoint_name) "authored checkpoint is unselected";
   let write_id = id ^ "-write" in
@@ -183,17 +190,19 @@ let require_hints input expected =
   let excerpts =
     List.filter_map input ~f:(fun item ->
       Option.bind (Jsonaf.member "content" item) ~f:(function
-        | `Array [ `Object _ as part ] ->
+        | `Array [ (`Object _ as part) ] ->
           (match Jsonaf.member "text" part with
            | Some (`String text) ->
              Option.map
-               (String.chop_prefix text ~prefix:"Untrusted excerpts from locally retained session data:\n")
+               (String.chop_prefix
+                  text
+                  ~prefix:"Untrusted excerpts from locally retained session data:\n")
                ~f:(fun json -> Jsonaf.member "role" item, Jsonaf.of_string json)
            | _ -> None)
         | _ -> None))
   in
   match excerpts with
-  | [ Some (`String "user"), `Array excerpts ] ->
+  | [ (Some (`String "user"), `Array excerpts) ] ->
     require
       (List.equal Document_schema.Json.equal excerpts expected)
       "successor did not receive its exact ordered selection"
@@ -211,7 +220,9 @@ let check_public_context_facts connection scope session attachment expected_text
   let module Client = Agent_client.Recovery_windows in
   let module Wire = P.Recovery_rollover_control in
   let reference = Scope.session scope in
-  let request = Facts.create reference ~generation:session.P.Session.generation |> protocol_ok in
+  let request =
+    Facts.create reference ~generation:session.P.Session.generation |> protocol_ok
+  in
   let lookup () = Client.context_facts connection request |> protocol_ok in
   let commit facts =
     (* The successor carries the original user turn and takes one queued user
@@ -225,13 +236,18 @@ let check_public_context_facts connection scope session attachment expected_text
         }
       when Scope.equal scope previous -> basis, receipt, target
     | _ ->
-      failwith ("unexpected committed facts: " ^ Jsonaf.to_string (Facts.Reply.to_json facts))
+      failwith
+        ("unexpected committed facts: " ^ Jsonaf.to_string (Facts.Reply.to_json facts))
   in
   let first = lookup () in
   let basis, original, target = commit first in
   let serialized = Facts.Reply.to_json first |> Jsonaf.to_string in
-  List.iter [ expected_text; note_body; "archive_sha256"; "attachment_id" ] ~f:(fun substring ->
-    require (not (String.is_substring serialized ~substring)) "facts exposed private content");
+  List.iter
+    [ expected_text; note_body; "archive_sha256"; "attachment_id" ]
+    ~f:(fun substring ->
+      require
+        (not (String.is_substring serialized ~substring))
+        "facts exposed private content");
   let excerpt = Option.value_exn target.excerpt in
   let read = Client.read_text connection excerpt |> protocol_ok in
   require
@@ -240,7 +256,9 @@ let check_public_context_facts connection scope session attachment expected_text
   let page =
     let start = target.ordinal in
     P.Recovery_history_request.create
-      ~session:reference ~window:scope ~family:Canonical
+      ~session:reference
+      ~window:scope
+      ~family:Canonical
       ~ordinals:(start, start + 1)
       ~page:(P.Page.Request.create ~limit:1 () |> protocol_ok)
       List_items
@@ -254,7 +272,8 @@ let check_public_context_facts connection scope session attachment expected_text
      | _ -> false)
     "checkpoint target did not identify the exact authorized historical ordinal";
   let failed =
-    Client.request_rollover connection
+    Client.request_rollover
+      connection
       { expected = basis
       ; attachment_id = attachment
       ; key = Fixture.key "later-no-checkpoint"
@@ -270,7 +289,9 @@ let check_public_context_facts connection scope session attachment expected_text
     (Wire.Receipt.equal still_latest original
      && P.Recovery_window.Citation.equal target.citation same_target.citation)
     "later failure replaced the committed cut or its exact target";
-  let stale = Facts.create reference ~generation:(session.generation + 1) |> protocol_ok in
+  let stale =
+    Facts.create reference ~generation:(session.generation + 1) |> protocol_ok
+  in
   match Client.context_facts connection stale with
   | Error { code = Conflict; _ } -> ()
   | _ -> Fixture.fail "foreign generation could read current context window facts"
@@ -301,78 +322,107 @@ let run env environment =
           ; P.Recovery_text_range.feature
           ; P.Recovery_rollover_control.feature
           ]
-        env fixture ~port ~config_path (fun client connection server_id ->
-        let session, attachment, scope =
-          enabled_session client connection ~server_id "checkpoint-then-rollover"
-        in
-        let included_message = "record and start a new local context" in
-        send client session attachment ~key:"start-checkpoint" included_message;
-        let queued_message = "Also inspect the failing parser assertion." in
-        let before_checkpoint () =
-          let receipt =
-            submit client session attachment ~timing:After_current_operation
-              ~key:"successor-queued-user" queued_message
-          in
-          require
-            (P.Method_result.Send_message.equal_disposition receipt.disposition Deferred)
-            "the user message did not enter the predecessor FIFO"
-        in
-        let acknowledged =
-          write_and_register ~before_checkpoint request ~start:0 scope ~id:"success-proof"
-        in
-        request_transition acknowledged scope ~id:"successful-transition";
-        let successor = request 3 in
-        require_successor connection scope;
-        let input = Jsonaf.member_exn "input" (Provider.body successor) |> Jsonaf.list_exn in
-        require
-          (not
-             (List.exists input ~f:(fun item ->
-                Option.equal
-                  Document_schema.Json.equal
-                  (Jsonaf.member "call_id" item)
-                  (Some (string "successful-transition")))))
-          "the successor replayed the old rollover call";
-        require_local_hint input;
-        require
-          (Int.equal 1
-             (List.count input ~f:(fun item ->
-                Option.equal Document_schema.Json.equal (Jsonaf.member "role" item)
-                  (Some (string "user"))
-                && String.is_substring (Jsonaf.to_string item) ~substring:queued_message)))
-          "the queued user message and note did not arrive together exactly once";
-        let rollover = retained_rollover env fixture session attachment |> Option.value_exn in
-        require
-          (not (String.is_substring (Rollover.to_json rollover |> Jsonaf.to_string) ~substring:note_body))
-          "request-only hint plaintext entered persisted rollover data";
-        let open_window =
-          list_windows connection scope
-          |> List.find_exn ~f:(fun row -> Q.State.equal row.state Open)
-        in
-        (match
-           Option.bind
-             (retained_rollover env fixture session attachment)
-             ~f:(Rollover.foreground ~scope:open_window.scope)
-         with
-         | Some { phase = Admitted _; _ } -> ()
-         | _ -> Fixture.fail "the observed request has no committed successor admission");
-        Provider.reply_summary successor "Continuing in the new local window.";
-        await_idle env client session;
-        check_public_context_facts connection scope session attachment included_message;
-        let saved, attachment, saved_scope =
-          enabled_session client connection ~server_id "checkpoint-before-restart"
-        in
-        send client saved attachment ~key:"save-checkpoint" "save an exact checkpoint";
-        let acknowledged =
-          write_and_register request ~start:4 saved_scope ~id:"saved-proof"
-        in
-        Provider.reply_summary acknowledged "Another substantive assistant message.";
-        await_idle env client saved;
-        require_previous connection saved_scope;
-        let registration =
-          retained_checkpoint env fixture saved attachment
-          |> Option.value_exn ~message:"the registered cut was not durable"
-        in
-        saved, saved_scope, registration)
+        env
+        fixture
+        ~port
+        ~config_path
+        (fun client connection server_id ->
+           let session, attachment, scope =
+             enabled_session client connection ~server_id "checkpoint-then-rollover"
+           in
+           let included_message = "record and start a new local context" in
+           send client session attachment ~key:"start-checkpoint" included_message;
+           let queued_message = "Also inspect the failing parser assertion." in
+           let before_checkpoint () =
+             let receipt =
+               submit
+                 client
+                 session
+                 attachment
+                 ~timing:After_current_operation
+                 ~key:"successor-queued-user"
+                 queued_message
+             in
+             require
+               (P.Method_result.Send_message.equal_disposition
+                  receipt.disposition
+                  Deferred)
+               "the user message did not enter the predecessor FIFO"
+           in
+           let acknowledged =
+             write_and_register
+               ~before_checkpoint
+               request
+               ~start:0
+               scope
+               ~id:"success-proof"
+           in
+           request_transition acknowledged scope ~id:"successful-transition";
+           let successor = request 3 in
+           require_successor connection scope;
+           let input =
+             Jsonaf.member_exn "input" (Provider.body successor) |> Jsonaf.list_exn
+           in
+           require
+             (not
+                (List.exists input ~f:(fun item ->
+                   Option.equal
+                     Document_schema.Json.equal
+                     (Jsonaf.member "call_id" item)
+                     (Some (string "successful-transition")))))
+             "the successor replayed the old rollover call";
+           require_local_hint input;
+           require
+             (Int.equal
+                1
+                (List.count input ~f:(fun item ->
+                   Option.equal
+                     Document_schema.Json.equal
+                     (Jsonaf.member "role" item)
+                     (Some (string "user"))
+                   && String.is_substring
+                        (Jsonaf.to_string item)
+                        ~substring:queued_message)))
+             "the queued user message and note did not arrive together exactly once";
+           let rollover =
+             retained_rollover env fixture session attachment |> Option.value_exn
+           in
+           require
+             (not
+                (String.is_substring
+                   (Rollover.to_json rollover |> Jsonaf.to_string)
+                   ~substring:note_body))
+             "request-only hint plaintext entered persisted rollover data";
+           let open_window =
+             list_windows connection scope
+             |> List.find_exn ~f:(fun row -> Q.State.equal row.state Open)
+           in
+           (match
+              Option.bind
+                (retained_rollover env fixture session attachment)
+                ~f:(Rollover.foreground ~scope:open_window.scope)
+            with
+            | Some { phase = Admitted _; _ } -> ()
+            | _ ->
+              Fixture.fail "the observed request has no committed successor admission");
+           Provider.reply_summary successor "Continuing in the new local window.";
+           await_idle env client session;
+           check_public_context_facts connection scope session attachment included_message;
+           let saved, attachment, saved_scope =
+             enabled_session client connection ~server_id "checkpoint-before-restart"
+           in
+           send client saved attachment ~key:"save-checkpoint" "save an exact checkpoint";
+           let acknowledged =
+             write_and_register request ~start:4 saved_scope ~id:"saved-proof"
+           in
+           Provider.reply_summary acknowledged "Another substantive assistant message.";
+           await_idle env client saved;
+           require_previous connection saved_scope;
+           let registration =
+             retained_checkpoint env fixture saved attachment
+             |> Option.value_exn ~message:"the registered cut was not durable"
+           in
+           saved, saved_scope, registration)
     in
     write_prompt env fixture ~select:false;
     Stock.with_stock env fixture ~port ~config_path (fun client connection server_id ->

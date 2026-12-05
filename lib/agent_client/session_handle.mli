@@ -359,7 +359,6 @@ val instructions : t -> Instruction_controls.t
 val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
 
 val fresh_runs : t -> (Fresh_runs.t, Agent_protocol.Error.t) result
-
 val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
 
 val update_configuration
@@ -536,8 +535,7 @@ module Selected : sig
       operation independently checks its own feature and authority. *)
   val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
 
-val fresh_runs : t -> (Fresh_runs.t, Agent_protocol.Error.t) result
-
+  val fresh_runs : t -> (Fresh_runs.t, Agent_protocol.Error.t) result
   val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
   val instructions : t -> (Instruction_controls.t, Agent_protocol.Error.t) result
   val runs : t -> (Run_views.t, Agent_protocol.Error.t) result

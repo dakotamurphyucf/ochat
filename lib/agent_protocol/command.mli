@@ -41,7 +41,8 @@ type t =
   | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
-  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of
+      (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
   | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])

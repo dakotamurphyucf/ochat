@@ -289,7 +289,11 @@ let%expect_test
             List.mem inspected.permitted_actions W.Action.Activate ~equal:W.Action.equal);
           failed
             P.Error.Conflict
-            (C.preview controls ~expected_generation:(empty.generation + 1) captured ~member);
+            (C.preview
+               controls
+               ~expected_generation:(empty.generation + 1)
+               captured
+               ~member);
           let foreign_connection = client (original (principal ())) in
           denied
             (Agent_client.Connection.request_without_history

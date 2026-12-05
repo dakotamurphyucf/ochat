@@ -9,5 +9,6 @@ val read
   -> max_frame_bytes:int
   -> max_payload_bytes:int
   -> Agent_protocol.Recovery_context_facts.t
-  -> (Agent_protocol.Recovery_context_facts.Reply.t * Session_state.t,
-      Recovery_source_reader.error) result
+  -> ( Agent_protocol.Recovery_context_facts.Reply.t * Session_state.t
+       , Recovery_source_reader.error )
+       result

@@ -7,8 +7,9 @@ let () =
   let inverse = Owl.Linalg.D.inv left |> Matrix.to_array in
   Array.iter2
     (fun actual expected ->
-      if (not (Float.is_finite actual)) || Float.abs (actual -. expected) > 1e-12
-      then failwith "unexpected LAPACKE result")
+       if (not (Float.is_finite actual)) || Float.abs (actual -. expected) > 1e-12
+       then failwith "unexpected LAPACKE result")
     inverse
     [| -2.; 1.; 1.5; -0.5 |];
   print_endline "Owl native BLAS and LAPACKE OK"
+;;

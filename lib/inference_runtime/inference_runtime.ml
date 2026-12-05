@@ -36,8 +36,10 @@ module Submission_guard = struct
 
   let check_all t source_checks ~check_transport =
     let final_checks =
-      List.map t.checks ~f:(fun (guard : Protected_delivery.Materialized.scoped_submission) ->
-        guard.refresh ())
+      List.map
+        t.checks
+        ~f:(fun (guard : Protected_delivery.Materialized.scoped_submission) ->
+          guard.refresh ())
     in
     let check_current () =
       if not (source_checks ()) then raise (Protected_delivery.Rejected Unavailable);
@@ -68,7 +70,8 @@ module Submission_guard = struct
   ;;
 
   let leases t =
-    List.concat_map t.checks ~f:(fun guard -> guard.Protected_delivery.Materialized.leases)
+    List.concat_map t.checks ~f:(fun guard ->
+      guard.Protected_delivery.Materialized.leases)
   ;;
 
   let check t =

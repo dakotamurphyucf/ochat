@@ -153,178 +153,200 @@ let options environment fixture storage : Embedded.options =
 
 let durable env daemon_options recovery_capacity options =
   Eio.Switch.run (fun sw ->
-    Embedded.with_local_host ~sw ~env ~daemon_options ~recovery_capacity options ~f:(fun host ->
-      let connection = Embedded.host_connection host in
-      let initialized = initialize connection in
-      let spec = Embedded.session_spec options |> ok in
-      let session = create connection spec ~name:"durable-local-enrollment" in
-      let reference =
-        P.Session_ref.create ~server_id:initialized.server_id ~session_id:session.id
-      in
-      let request attachment_id =
-        P.Recovery_query.Enable.
-          { session = reference; attachment_id; expected_generation = session.generation }
-      in
-      let share_source attachment_id =
-        Share.Source.create
-          reference
-          ~attachment_id
-          ~expected_generation:session.generation
-        |> ok
-      in
-      let inspect connection attachment_id =
-        Client.Note_shares.inspect connection (share_source attachment_id) ()
-      in
-      let ordinary =
-        attachment connection session.id ~mode:Read_write ~name:"ordinary-local-writer"
-      in
-      expect_error (Client.enable connection (request ordinary)) Permission_denied;
-      expect_error (inspect connection ordinary) Permission_denied;
-      check_declared_daemon_denied connection ~server_id:initialized.server_id options;
-      let fake =
-        Operator_authorization.durable_local
-          ~host:(Operator_authorization.Durable_local_host.create ())
-          ~server_id:initialized.server_id
-          ~principal:initialized.principal
-          ~is_current:(fun () -> true)
-      in
-      with_context host fake (fun other _ _ ->
-        ignore (initialize other : P.Initialize.Response.t);
-        let writer =
-          attachment other session.id ~mode:Owner_read_write ~name:"foreign-host-proof"
+    Embedded.with_local_host
+      ~sw
+      ~env
+      ~daemon_options
+      ~recovery_capacity
+      options
+      ~f:(fun host ->
+        let connection = Embedded.host_connection host in
+        let initialized = initialize connection in
+        let spec = Embedded.session_spec options |> ok in
+        let session = create connection spec ~name:"durable-local-enrollment" in
+        let reference =
+          P.Session_ref.create ~server_id:initialized.server_id ~session_id:session.id
         in
-        expect_error (Client.enable other (request writer)) Permission_denied;
-        expect_error (inspect other writer) Permission_denied);
-      let local = Embedded.host_connection_authority host in
-      with_context host local (fun original dispatcher context ->
-        ignore (initialize original : P.Initialize.Response.t);
-        let writer =
-          attachment original session.id ~mode:Owner_read_write ~name:"exact-local-proof"
+        let request attachment_id =
+          P.Recovery_query.Enable.
+            { session = reference
+            ; attachment_id
+            ; expected_generation = session.generation
+            }
         in
-        let selected = request writer in
-        expect_error
-          (Client.enable
-             original
-             { selected with expected_generation = session.generation + 1 })
-          Conflict;
-        let other_origin = Embedded.host_connection_authority host in
-        expect_error
-          (Dispatcher.dispatch_command
-             dispatcher
-             ~actor:other_origin
-             ~context
-             (Recovery_enable selected))
-          Method_not_found;
-        expect_error (Client.enable connection selected) Permission_denied;
-        let output = prepare dispatcher context (P.Command.Recovery_enable selected) in
-        let source = share_source writer in
-        expect_error (inspect connection writer) Permission_denied;
-        let notes = prepare dispatcher context (Recovery_owned_notes (List source)) in
-        let shares =
-          prepare dispatcher context (Recovery_note_shares (Inspect { source; path = None }))
+        let share_source attachment_id =
+          Share.Source.create
+            reference
+            ~attachment_id
+            ~expected_generation:session.generation
+          |> ok
         in
-        require (Dispatcher.Output.requires_check notes) "owned metadata lost its release proof";
-        require (Dispatcher.Output.requires_check shares) "share metadata lost its release proof";
-        require
-          (Dispatcher.Output.requires_check output)
-          "local enrollment lost its release proof";
-        Context.close_authoring context;
-        List.iter [ notes; shares ] ~f:(fun output ->
+        let inspect connection attachment_id =
+          Client.Note_shares.inspect connection (share_source attachment_id) ()
+        in
+        let ordinary =
+          attachment connection session.id ~mode:Read_write ~name:"ordinary-local-writer"
+        in
+        expect_error (Client.enable connection (request ordinary)) Permission_denied;
+        expect_error (inspect connection ordinary) Permission_denied;
+        check_declared_daemon_denied connection ~server_id:initialized.server_id options;
+        let fake =
+          Operator_authorization.durable_local
+            ~host:(Operator_authorization.Durable_local_host.create ())
+            ~server_id:initialized.server_id
+            ~principal:initialized.principal
+            ~is_current:(fun () -> true)
+        in
+        with_context host fake (fun other _ _ ->
+          ignore (initialize other : P.Initialize.Response.t);
+          let writer =
+            attachment other session.id ~mode:Owner_read_write ~name:"foreign-host-proof"
+          in
+          expect_error (Client.enable other (request writer)) Permission_denied;
+          expect_error (inspect other writer) Permission_denied);
+        let local = Embedded.host_connection_authority host in
+        with_context host local (fun original dispatcher context ->
+          ignore (initialize original : P.Initialize.Response.t);
+          let writer =
+            attachment
+              original
+              session.id
+              ~mode:Owner_read_write
+              ~name:"exact-local-proof"
+          in
+          let selected = request writer in
+          expect_error
+            (Client.enable
+               original
+               { selected with expected_generation = session.generation + 1 })
+            Conflict;
+          let other_origin = Embedded.host_connection_authority host in
+          expect_error
+            (Dispatcher.dispatch_command
+               dispatcher
+               ~actor:other_origin
+               ~context
+               (Recovery_enable selected))
+            Method_not_found;
+          expect_error (Client.enable connection selected) Permission_denied;
+          let output = prepare dispatcher context (P.Command.Recovery_enable selected) in
+          let source = share_source writer in
+          expect_error (inspect connection writer) Permission_denied;
+          let notes = prepare dispatcher context (Recovery_owned_notes (List source)) in
+          let shares =
+            prepare
+              dispatcher
+              context
+              (Recovery_note_shares (Inspect { source; path = None }))
+          in
+          require
+            (Dispatcher.Output.requires_check notes)
+            "owned metadata lost its release proof";
+          require
+            (Dispatcher.Output.requires_check shares)
+            "share metadata lost its release proof";
+          require
+            (Dispatcher.Output.requires_check output)
+            "local enrollment lost its release proof";
+          Context.close_authoring context;
+          List.iter [ notes; shares ] ~f:(fun output ->
+            match Dispatcher.Output.materialize output with
+            | Response { outcome = Error _; _ } -> ()
+            | _ -> Fixture.fail "revoked original authority disclosed recovery metadata");
           match Dispatcher.Output.materialize output with
-          | Response { outcome = Error _; _ } -> ()
-          | _ -> Fixture.fail "revoked original authority disclosed recovery metadata");
-        match Dispatcher.Output.materialize output with
-        | Response { outcome = Error failure; _ } ->
-          require
-            (P.Error.equal_code failure.code Permission_denied)
-            "revoked local authority returned an unexpected release error"
-        | _ -> Fixture.fail "revoked local authority disclosed the queued window");
-      let owner =
-        attachment
-          connection
-          session.id
-          ~mode:Owner_read_write
-          ~name:"fresh-local-connection"
-      in
-      let scope = Client.enable connection (request owner) |> ok in
-      let windows =
-        Client.list
-          connection
-          { session = reference
-          ; generation = None
-          ; state = None
-          ; page = P.Page.Request.create ~limit:10 () |> ok
-          }
-        |> ok
-      in
-      require
-        (List.length windows.items = 1
-         && P.Recovery_window.Scope.equal scope (List.hd_exn windows.items).scope)
-        "local retry did not preserve the single accepted window";
-      let management = inspect connection owner |> ok in
-      require
-        (Int64.equal management.basis.share_revision 0L && Option.is_none management.selection)
-        "the genuine Embedded owner did not verify an empty share ledger";
-      (match
-         Client.Note_delivery.request connection (List_issued (share_source owner)) |> ok
-       with
-       | Issued [] -> ()
-       | _ -> Fixture.fail "fresh Embedded owner returned unexpected issued rows");
-      (match
-         Agent_client.Connection.request_without_history
-           connection
-           (Session_start
-              { session_id = session.id
-              ; attachment_id = owner
-              ; queue_if_limited = false
-              ; idempotency_key = key "local-owner-start"
-              })
-         |> ok
-       with
-       | Session_start _ -> ()
-       | _ -> Fixture.fail "local recovery fixture could not start the retained session");
-      Support.Background_fixture.await env "local recovery start" (fun () ->
-        let snapshot = Agent_client.Admin.get_session connection session.id |> ok in
-        match (P.Public.Snapshot.fields snapshot).session.observed_state with
-        | Idle -> Some ()
-        | _ -> None);
-      let inspect attachment_id =
-        Client.inspect_rollover
-          connection
-          { session = reference; attachment_id = Some attachment_id; key = None }
-        |> ok
-      in
-      let basis =
-        match (inspect owner).view, (inspect ordinary).view with
-        | Available { current; actions = accepted; _ }, Available { actions = denied; _ }
-          ->
-          require
-            (accepted.rollover
-             && accepted.force
-             && (not denied.rollover)
-             && not denied.force)
-            "local status did not distinguish current owner and ordinary writer";
-          current
-        | _ -> Fixture.fail "local enrollment did not expose rollover status"
-      in
-      let rollover =
-        Wire.Request.
-          { expected = basis
-          ; attachment_id = owner
-          ; key = key "local-window-rollover"
-          ; force = false
-          }
-      in
-      expect_error
-        (Client.request_rollover
-           connection
-           { rollover with attachment_id = ordinary; force = true })
-        Permission_denied;
-      let receipt = Client.request_rollover connection rollover |> ok in
-      (match receipt.outcome with
-       | Failed Checkpoint_required -> ()
-       | _ -> Fixture.fail "actual local rollover did not require its normal checkpoint");
-      Ok ())
+          | Response { outcome = Error failure; _ } ->
+            require
+              (P.Error.equal_code failure.code Permission_denied)
+              "revoked local authority returned an unexpected release error"
+          | _ -> Fixture.fail "revoked local authority disclosed the queued window");
+        let owner =
+          attachment
+            connection
+            session.id
+            ~mode:Owner_read_write
+            ~name:"fresh-local-connection"
+        in
+        let scope = Client.enable connection (request owner) |> ok in
+        let windows =
+          Client.list
+            connection
+            { session = reference
+            ; generation = None
+            ; state = None
+            ; page = P.Page.Request.create ~limit:10 () |> ok
+            }
+          |> ok
+        in
+        require
+          (List.length windows.items = 1
+           && P.Recovery_window.Scope.equal scope (List.hd_exn windows.items).scope)
+          "local retry did not preserve the single accepted window";
+        let management = inspect connection owner |> ok in
+        require
+          (Int64.equal management.basis.share_revision 0L
+           && Option.is_none management.selection)
+          "the genuine Embedded owner did not verify an empty share ledger";
+        (match
+           Client.Note_delivery.request connection (List_issued (share_source owner))
+           |> ok
+         with
+         | Issued [] -> ()
+         | _ -> Fixture.fail "fresh Embedded owner returned unexpected issued rows");
+        (match
+           Agent_client.Connection.request_without_history
+             connection
+             (Session_start
+                { session_id = session.id
+                ; attachment_id = owner
+                ; queue_if_limited = false
+                ; idempotency_key = key "local-owner-start"
+                })
+           |> ok
+         with
+         | Session_start _ -> ()
+         | _ -> Fixture.fail "local recovery fixture could not start the retained session");
+        Support.Background_fixture.await env "local recovery start" (fun () ->
+          let snapshot = Agent_client.Admin.get_session connection session.id |> ok in
+          match (P.Public.Snapshot.fields snapshot).session.observed_state with
+          | Idle -> Some ()
+          | _ -> None);
+        let inspect attachment_id =
+          Client.inspect_rollover
+            connection
+            { session = reference; attachment_id = Some attachment_id; key = None }
+          |> ok
+        in
+        let basis =
+          match (inspect owner).view, (inspect ordinary).view with
+          | ( Available { current; actions = accepted; _ }
+            , Available { actions = denied; _ } ) ->
+            require
+              (accepted.rollover
+               && accepted.force
+               && (not denied.rollover)
+               && not denied.force)
+              "local status did not distinguish current owner and ordinary writer";
+            current
+          | _ -> Fixture.fail "local enrollment did not expose rollover status"
+        in
+        let rollover =
+          Wire.Request.
+            { expected = basis
+            ; attachment_id = owner
+            ; key = key "local-window-rollover"
+            ; force = false
+            }
+        in
+        expect_error
+          (Client.request_rollover
+             connection
+             { rollover with attachment_id = ordinary; force = true })
+          Permission_denied;
+        let receipt = Client.request_rollover connection rollover |> ok in
+        (match receipt.outcome with
+         | Failed Checkpoint_required -> ()
+         | _ -> Fixture.fail "actual local rollover did not require its normal checkpoint");
+        Ok ())
     |> ok)
 ;;
 
@@ -341,7 +363,8 @@ let manual_checkpoint env daemon_options options =
     | P.Command.Recovery_checkpoint_rollover _, Ok (P.Public_result.Non_history public)
       when !armed ->
       (match P.Public_result.Non_history.value public with
-       | Recovery_checkpoint_rollover { outcome = Committed { quality = Checkpointed; _ }; _ } -> ()
+       | Recovery_checkpoint_rollover
+           { outcome = Committed { quality = Checkpointed; _ }; _ } -> ()
        | _ -> Fixture.fail "fixture must lose a real committed checkpoint reply");
       armed := false;
       Error
@@ -518,8 +541,12 @@ let manual_checkpoint env daemon_options options =
         ~still_selected:(fun () -> true)
     in
     let selected =
-      Connection.Selected_session.create connection ~guard ~mode:Owner_read_write
-        ~session:reference ~attachment_id:owner
+      Connection.Selected_session.create
+        connection
+        ~guard
+        ~mode:Owner_read_write
+        ~session:reference
+        ~attachment_id:owner
       |> Client.Selected.create
     in
     require
@@ -603,8 +630,12 @@ let run env environment =
     let api_url = sprintf "http://127.0.0.1:%d" port in
     Support.Provider_fixture.with_host ~env ~api_url fixture (fun inference_host ->
       let root = S.Local_storage.Root.create ~path:(Config.data_dir fixture) () |> ok in
-      let path = Filename.concat (Filename.dirname (Config.config_path fixture)) "capacity.sexp" in
-      Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(Eio.Stdenv.fs env / path)
+      let path =
+        Filename.concat (Filename.dirname (Config.config_path fixture)) "capacity.sexp"
+      in
+      Eio.Path.save
+        ~create:(`Exclusive 0o600)
+        Eio.Path.(Eio.Stdenv.fs env / path)
         "((mode manual) (host_total 8192))";
       let capacity =
         match S.Config_validator.load_recovery_capacity ~env ~path with

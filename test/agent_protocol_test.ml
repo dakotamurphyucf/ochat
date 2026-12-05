@@ -46,7 +46,9 @@ let%test_unit "context facts bind the committed cutoff and hide expired anchors"
       ~session_id:(Id.Session.create_with generator)
   in
   let scope name =
-    Scope.create ~session ~generation:1
+    Scope.create
+      ~session
+      ~generation:1
       ~window:(Id.Context_window.of_string name |> ok_or_fail)
     |> ok_or_fail
   in
@@ -56,11 +58,14 @@ let%test_unit "context facts bind the committed cutoff and hide expired anchors"
   let expected = R.Basis.create previous ~revision:2L |> ok_or_fail in
   let basis = R.Basis.create successor ~revision:4L |> ok_or_fail in
   let receipt =
-    R.Receipt.create expected (Committed { successor; cut_revision = 3L; quality = Checkpointed })
+    R.Receipt.create
+      expected
+      (Committed { successor; cut_revision = 3L; quality = Checkpointed })
     |> ok_or_fail
   in
   let citation =
-    Citation.create previous
+    Citation.create
+      previous
       ~occurrence:(History.Id.of_string "4:test:1" |> ok_or_fail)
       ~version:(Recovery_item_version.canonical History.Content_revision.zero)
     |> ok_or_fail
@@ -73,12 +78,18 @@ let%test_unit "context facts bind the committed cutoff and hide expired anchors"
       ; commit = Some { receipt; target }
       }
   in
-  let valid = W.Reply.create request (view ~expired:false ~count:(Some 1) ~target:(Some target))
-    |> ok_or_fail in
+  let valid =
+    W.Reply.create request (view ~expired:false ~count:(Some 1) ~target:(Some target))
+    |> ok_or_fail
+  in
   let roundtrip = W.Reply.of_json (W.Reply.to_json valid) |> ok_or_fail in
   assert (Result.is_ok (W.Reply.validate roundtrip ~request));
-  assert (Result.is_error (W.Reply.create request (view ~expired:true ~count:None ~target:(Some target))));
-  assert (Result.is_error (W.Reply.create request (view ~expired:true ~count:(Some 1) ~target:None)));
+  assert (
+    Result.is_error
+      (W.Reply.create request (view ~expired:true ~count:None ~target:(Some target))));
+  assert (
+    Result.is_error
+      (W.Reply.create request (view ~expired:true ~count:(Some 1) ~target:None)));
   let foreign = W.create session ~generation:2 |> ok_or_fail in
   assert (Result.is_error (W.Reply.validate roundtrip ~request:foreign))
 ;;
@@ -905,14 +916,18 @@ let%expect_test "every architecture method has request and result dispatch" =
   [%expect {| ((method_count 148)) |}]
 ;;
 
-let%test_unit "fresh Run requires explicit authored input and binds reserved child evidence" =
+let%test_unit
+    "fresh Run requires explicit authored input and binds reserved child evidence"
+  =
   let module F = Fresh_run in
   let generator = deterministic_generator () in
   let server_id = Id.Server.create_with generator in
   let session name =
     Session_ref.create ~server_id ~session_id:(Id.Session.of_string name |> ok_or_fail)
   in
-  let parent = F.Parent.create ~session:(session "ses_fresh_parent") ~generation:2 |> ok_or_fail in
+  let parent =
+    F.Parent.create ~session:(session "ses_fresh_parent") ~generation:2 |> ok_or_fail
+  in
   let offer mode =
     let revision = Id.Prompt_revision.create_with generator in
     F.Offer.create
@@ -929,7 +944,11 @@ let%test_unit "fresh Run requires explicit authored input and binds reserved chi
   let original = intent Workflow in
   let request = F.Intent.to_json original in
   assert (F.Intent.equal original (F.Intent.of_json request |> ok_or_fail));
-  let data = match request with `Object fields -> fields | _ -> assert false in
+  let data =
+    match request with
+    | `Object fields -> fields
+    | _ -> assert false
+  in
   let missing_input = `Object (List.Assoc.remove data ~equal:String.equal "input") in
   assert (Result.is_error (F.Intent.of_json missing_input));
   let changed = intent Single_turn in
@@ -938,13 +957,16 @@ let%test_unit "fresh Run requires explicit authored input and binds reserved chi
   let reserved ~child = F.Receipt.create ~original ~child ~phase:Reserved in
   let child = session "ses_fresh_child" in
   let receipt = reserved ~child |> ok_or_fail in
-  assert (F.Receipt.equal receipt (F.Receipt.of_json (F.Receipt.to_json receipt) |> ok_or_fail));
+  assert (
+    F.Receipt.equal receipt (F.Receipt.of_json (F.Receipt.to_json receipt) |> ok_or_fail));
   assert (Result.is_error (reserved ~child:parent.session));
   assert (Result.is_error (F.Outcome.of_json (F.Outcome.to_json (Admitted receipt))));
   let another = session "ses_fresh_other" in
-  assert (not (String.equal
-    (F.Receipt_query.child_run_digest original ~child)
-    (F.Receipt_query.child_run_digest original ~child:another)))
+  assert (
+    not
+      (String.equal
+         (F.Receipt_query.child_run_digest original ~child)
+         (F.Receipt_query.child_run_digest original ~child:another)))
 ;;
 
 let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =
@@ -969,16 +991,24 @@ let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =
   assert (Result.is_ok (W.Checkpoint_request.of_json encoded));
   (match encoded with
    | `Object fields ->
-     assert (Result.is_error (W.Checkpoint_request.of_json (`Object (("force", `True) :: fields))))
+     assert (
+       Result.is_error
+         (W.Checkpoint_request.of_json (`Object (("force", `True) :: fields))))
    | _ -> assert false);
-  let next_generator = Id.Generator.create ~bytes:(fun length -> String.make length 'n') in
+  let next_generator =
+    Id.Generator.create ~bytes:(fun length -> String.make length 'n')
+  in
   let successor =
-    Scope.create ~session ~generation:0 ~window:(Id.Context_window.create_with next_generator)
+    Scope.create
+      ~session
+      ~generation:0
+      ~window:(Id.Context_window.create_with next_generator)
     |> ok_or_fail
   in
   let validate ~cut_revision quality =
     let receipt =
-      W.Receipt.create expected (Committed { successor; cut_revision; quality }) |> ok_or_fail
+      W.Receipt.create expected (Committed { successor; cut_revision; quality })
+      |> ok_or_fail
     in
     W.Receipt.validate_checkpoint receipt ~request
   in
@@ -1017,7 +1047,8 @@ let%expect_test "note share management binds a closed receipt to its exact reque
   assert (
     not
       (accepts_request
-         (nested "source"
+         (nested
+            "source"
             (`Object
                 [ "server_id", Id.Server.to_json server_id
                 ; "session_id", Id.Session.to_json session_id
@@ -1061,7 +1092,9 @@ let%expect_test "shared note read preserves exact UTF-8 and rejects changed sele
     W.Share.Source.create session ~attachment_id ~expected_generation:generation
     |> ok_or_fail
   in
-  let source = Session_ref.create ~server_id ~session_id:(Id.Session.create_with generator) in
+  let source =
+    Session_ref.create ~server_id ~session_id:(Id.Session.create_with generator)
+  in
   let nonce = Id.Session_incarnation.create_with generator in
   let reference = W.Share.Reference.create source ~nonce ~id:2L |> ok_or_fail in
   let request = W.Request.{ recipient = recipient 3; reference } in
@@ -1070,9 +1103,13 @@ let%expect_test "shared note read preserves exact UTF-8 and rejects changed sele
   let decoded = W.Reply.of_json (W.Reply.to_json reply) |> ok_or_fail in
   [%test_eq: string] text decoded.text;
   assert (Result.is_ok (W.Reply.validate decoded ~request));
-  assert (Result.is_error (W.Reply.validate decoded ~request:{ request with recipient = recipient 4 }));
+  assert (
+    Result.is_error
+      (W.Reply.validate decoded ~request:{ request with recipient = recipient 4 }));
   assert (Result.is_error (W.Reply.create request "\xff"));
-  assert (Result.is_error (W.Reply.create request (String.make (Recovery_note_read.max_note_bytes + 1) 'a')));
+  assert (
+    Result.is_error
+      (W.Reply.create request (String.make (Recovery_note_read.max_note_bytes + 1) 'a')));
   [%expect {| |}]
 ;;
 
@@ -1945,7 +1982,9 @@ let%expect_test "Schedule original provenance is immutable and wire-versioned" =
 
 let%test_unit "recovery pages have a cursor exactly when another page can be examined" =
   let module R = Recovery_history_page in
-  let token = Page.Cursor.of_string "opaque-test-cursor" |> ok_or_fail |> Page.Cursor.to_json in
+  let token =
+    Page.Cursor.of_string "opaque-test-cursor" |> ok_or_fail |> Page.Cursor.to_json
+  in
   List.iter
     [ "complete", false
     ; "source_unavailable", false
@@ -1959,7 +1998,7 @@ let%test_unit "recovery pages have a cursor exactly when another page can be exa
         let json =
           `Object
             [ "rows", `Array []
-            ; "next", (if has_cursor then token else `Null)
+            ; ("next", if has_cursor then token else `Null)
             ; "coverage", `String coverage
             ]
         in

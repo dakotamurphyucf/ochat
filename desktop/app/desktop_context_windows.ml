@@ -274,10 +274,12 @@ let rec inspect t access basis ~cursor ~prefix =
       match status.view with
       | Unavailable -> Ok None
       | Available _ ->
-        let%bind request = P.Recovery_context_facts.create session ~generation:basis.generation in
+        let%bind request =
+          P.Recovery_context_facts.create session ~generation:basis.generation
+        in
         (match Controls.context_facts controls request with
          | Ok reply -> Ok (Some reply.view)
-         | Error { code = (Incompatible_protocol | Method_not_found); _ } -> Ok None
+         | Error { code = Incompatible_protocol | Method_not_found; _ } -> Ok None
          | Error _ as failure -> failure)
     in
     let observed = { status; windows = { windows with items = all }; facts } in
@@ -341,8 +343,8 @@ let can_mutate t = (not t.enabling) && not (has_receipt_custody t.owner)
 let reviewable t access =
   Option.bind (observed t access) ~f:(fun (basis, observed) ->
     match observed.status.view, observed.status.checkpoint with
-    | Available { current; _ }, Some Can_checkpoint
-      when basis.writer && can_mutate t -> Some (basis, current)
+    | Available { current; _ }, Some Can_checkpoint when basis.writer && can_mutate t ->
+      Some (basis, current)
     | _ -> None)
 ;;
 
@@ -350,7 +352,9 @@ let display_status t access =
   match observed t access with
   | Some (basis, { status = { view = Unavailable; _ }; _ }) ->
     Disabled { can_enable = basis.can_enable && can_mutate t }
-  | Some (_, { status = { view = Available { current; _ }; checkpoint; _ }; windows; facts }) ->
+  | Some
+      (_, { status = { view = Available { current; _ }; checkpoint; _ }; windows; facts })
+    ->
     let commit, immediate_previous, message_count =
       match facts with
       | Some (Facts.Available { current; previous; commit }) ->
@@ -358,7 +362,8 @@ let display_status t access =
       | Some Unavailable | None -> None, None, None
     in
     let index =
-      List.findi windows.items ~f:(fun _ (row : Q.Summary.t) -> Scope.equal row.scope current.scope)
+      List.findi windows.items ~f:(fun _ (row : Q.Summary.t) ->
+        Scope.equal row.scope current.scope)
       |> Option.map ~f:(fun (index, _) -> index + 1)
     in
     let previous =
@@ -370,10 +375,12 @@ let display_status t access =
             { index = index + 1
             ; summary
             ; expanded = Option.exists t.expanded ~f:(Scope.equal summary.scope)
-            ; facts = Option.filter immediate_previous ~f:(fun previous ->
-                Scope.equal previous.scope summary.scope)
-            ; commit = Option.filter commit ~f:(fun commit ->
-                Scope.equal commit.receipt.expected.scope summary.scope)
+            ; facts =
+                Option.filter immediate_previous ~f:(fun previous ->
+                  Scope.equal previous.scope summary.scope)
+            ; commit =
+                Option.filter commit ~f:(fun commit ->
+                  Scope.equal commit.receipt.expected.scope summary.scope)
             })
     in
     Available
@@ -434,9 +441,10 @@ let load_more t access =
   Effect.of_thunk (fun () ->
     Option.iter (observed t access) ~f:(fun (basis, prefix) ->
       if List.length prefix.windows.items < window_limit
-      then Option.iter prefix.windows.next_cursor ~f:(fun cursor ->
-        inspect t access basis ~cursor:(Some cursor) ~prefix:(Some prefix);
-        access.changed ())))
+      then
+        Option.iter prefix.windows.next_cursor ~f:(fun cursor ->
+          inspect t access basis ~cursor:(Some cursor) ~prefix:(Some prefix);
+          access.changed ())))
 ;;
 
 let toggle t access scope =
@@ -521,10 +529,7 @@ let send t access basis attempt =
   let fetch controls =
     Controls.checkpoint_and_rollover
       controls
-      { expected = attempt.cut
-      ; attachment_id = basis.attachment
-      ; key = attempt.key
-      }
+      { expected = attempt.cut; attachment_id = basis.attachment; key = attempt.key }
   in
   access.request ~still_selected fetch ~deliver:(fun result ->
     if matches_attempt t.owner attempt
@@ -592,7 +597,7 @@ let return_to_history t access =
 let show_checkpoint (t : t) access ~close_inspector =
   Effect.of_thunk (fun () ->
     if not t.revealing
-    then
+    then (
       match observed t access with
       | Some (basis, { facts = Some (Facts.Available { commit = Some commit; _ }); _ }) ->
         (match commit.receipt.outcome, commit.target with
@@ -600,8 +605,10 @@ let show_checkpoint (t : t) access ~close_inspector =
            t.revealing <- true;
            let serial = t.serial in
            let still_selected () = Int.equal t.serial serial && matches access basis in
-           access.request ~still_selected (fun controls ->
-             Desktop_checkpoint_history.read controls ~cut_revision target)
+           access.request
+             ~still_selected
+             (fun controls ->
+                Desktop_checkpoint_history.read controls ~cut_revision target)
              ~deliver:(fun result ->
                t.revealing <- false;
                if still_selected ()
@@ -613,10 +620,12 @@ let show_checkpoint (t : t) access ~close_inspector =
                     access.open_history ~close_inspector;
                     observe t access
                   | Error _ ->
-                    t.notice <- Some
-                      "The checkpoint message is no longer available. Refresh Recovery.");
+                    t.notice
+                    <- Some
+                         "The checkpoint message is no longer available. Refresh \
+                          Recovery.");
                  access.changed ()));
            access.changed ()
          | _ -> ())
-      | _ -> ())
+      | _ -> ()))
 ;;

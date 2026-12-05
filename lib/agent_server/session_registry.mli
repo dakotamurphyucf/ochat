@@ -79,10 +79,7 @@ val install_recovery_loader
 (** The guarded loader invokes [before_recovery] with the locked durable handle
     and read-only access to its recovered journal state, before activation,
     repair or replacement. An error retires that handle. *)
-val install_guarded_recovery_loader
-  :  t
-  -> recovery_loader
-  -> unit
+val install_guarded_recovery_loader : t -> recovery_loader -> unit
 
 (** Compatibility adapter for genuinely ordinary recovered entries. Metadata-only
     recovery must use [install_recovery_loader]; projecting its entry here would
@@ -127,8 +124,8 @@ val read_state_with_release
   -> authorize:(Agent_protocol.Session.t -> (unit, Agent_protocol.Error.t) result)
   -> Agent_protocol.Id.Session.t
   -> ( Agent_session.Session_state.t * (unit -> (unit, Agent_protocol.Error.t) result)
-     , Agent_protocol.Error.t )
-     result
+       , Agent_protocol.Error.t )
+       result
 
 module Read_origin : sig
   type t =

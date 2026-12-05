@@ -536,7 +536,8 @@ let method_name = function
   | Recovery_context_facts _ -> Recovery_context_facts.method_name
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
-  | Recovery_checkpoint_rollover _ -> Recovery_rollover_control.Checkpoint_request.method_name
+  | Recovery_checkpoint_rollover _ ->
+    Recovery_rollover_control.Checkpoint_request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
   | Recovery_note_shared_read _ -> Recovery_note_shared_read.method_name
   | Recovery_note_shares v -> Recovery_note_share_control.Response.method_name v
@@ -846,8 +847,10 @@ let decoders =
   ; ( Recovery_rollover_control.Request.method_name
     , map Recovery_rollover_control.Receipt.of_json (fun x -> Recovery_rollover x) )
   ; ( Recovery_rollover_control.Checkpoint_request.method_name
-    , map Recovery_rollover_control.Receipt.of_json (fun x -> Recovery_checkpoint_rollover x) )
-  ; Recovery_followup.method_name, map Recovery_followup.Reply.of_json (fun x -> Recovery_followup x)
+    , map Recovery_rollover_control.Receipt.of_json (fun x ->
+        Recovery_checkpoint_rollover x) )
+  ; ( Recovery_followup.method_name
+    , map Recovery_followup.Reply.of_json (fun x -> Recovery_followup x) )
   ; "session.runs", map (Page.of_json Run_query.View.of_json) (fun x -> Session_runs x)
   ; "session.run", map Run_query.Outcome.of_json (fun x -> Session_run x)
   ; ( "session.run.fresh_query"

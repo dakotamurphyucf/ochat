@@ -47,7 +47,9 @@ let eligible_members work ledger visibility window =
 
 let count_members work ~max_payload_bytes history members count =
   let open Result.Let_syntax in
-  let members = List.sort members ~compare:(Comparable.lift Int.compare ~f:Member.source_ordinal) in
+  let members =
+    List.sort members ~compare:(Comparable.lift Int.compare ~f:Member.source_ordinal)
+  in
   let rec count_at count index history members =
     match history, members with
     | _, [] -> Ok count
@@ -73,7 +75,9 @@ let count_members work ~max_payload_bytes history members count =
 
 let message_count work state ledger visibility window ~max_payload_bytes ~archive_history =
   let open Result.Let_syntax in
-  let count history members count = count_members work ~max_payload_bytes history members count in
+  let count history members count =
+    count_members work ~max_payload_bytes history members count
+  in
   let%bind live, archived = eligible_members work ledger visibility window in
   let%bind initial = count state.Session_state.conversation.canonical_history live 0 in
   archived
@@ -82,7 +86,9 @@ let message_count work state ledger visibility window ~max_payload_bytes ~archiv
   |> List.fold_result ~init:initial ~f:(fun total -> function
     | [] -> Ok total
     | (root, _) :: _ as group ->
-      if List.for_all group ~f:(fun (candidate, _) -> Ledger.Source.equal (Archive root) (Archive candidate))
+      if
+        List.for_all group ~f:(fun (candidate, _) ->
+          Ledger.Source.equal (Archive root) (Archive candidate))
       then (
         let%bind rows = archive_history root in
         count rows (List.map group ~f:snd) total)
@@ -96,7 +102,9 @@ let last_included work ledger scope history ~max_payload_bytes =
     | (row : P.History.entry) :: older ->
       Work.charge_source work 1;
       let%bind citation =
-        Citation.create scope ~occurrence:row.id
+        Citation.create
+          scope
+          ~occurrence:row.id
           ~version:(P.Recovery_item_version.canonical row.content_revision)
         |> source_result
       in
@@ -113,8 +121,16 @@ let last_included work ledger scope history ~max_payload_bytes =
 ;;
 
 let checkpoint_target
-      work ledger visibility previous ~max_payload_bytes ~archive_history
-      (receipt : Rollover.Receipt.t) (committed : Rollover.Receipt.committed) checkpoint =
+      work
+      ledger
+      visibility
+      previous
+      ~max_payload_bytes
+      ~archive_history
+      (receipt : Rollover.Receipt.t)
+      (committed : Rollover.Receipt.committed)
+      checkpoint
+  =
   let open Result.Let_syntax in
   let scope = Window.scope previous in
   let checkpoint_basis = Rollover.Checkpoint.expected checkpoint in
@@ -128,7 +144,13 @@ let checkpoint_target
       ~revision:committed.cut_revision
     |> source_result
   in
-  let archive = Ledger.Source.archive basis ~kind:Rollover ~operation:receipt.intent.id ~digest:committed.archive in
+  let archive =
+    Ledger.Source.archive
+      basis
+      ~kind:Rollover
+      ~operation:receipt.intent.id
+      ~digest:committed.archive
+  in
   let%bind history =
     match archive with
     | Live _ -> Error Source.Corrupt
@@ -149,7 +171,9 @@ let checkpoint_target
          |> Result.of_option ~error:Source.Corrupt
        in
        let%bind excerpt = Text.canonical_excerpt work ~max_payload_bytes citation row in
-       Wire.Target.create citation ~ordinal ~excerpt |> source_result |> Result.map ~f:Option.some)
+       Wire.Target.create citation ~ordinal ~excerpt
+       |> source_result
+       |> Result.map ~f:Option.some)
 ;;
 
 let committed_receipt state active previous operation =
@@ -169,11 +193,20 @@ let project work state ledger visibility ~max_payload_bytes ~archive_history =
   let active = Ledger.active ledger in
   let facts window =
     within_work (fun () ->
-      message_count work state ledger visibility window ~max_payload_bytes ~archive_history)
+      message_count
+        work
+        state
+        ledger
+        visibility
+        window
+        ~max_payload_bytes
+        ~archive_history)
     |> Result.ok
   in
   let%bind basis =
-    P.Recovery_rollover_control.Basis.create (Window.scope active) ~revision:state.counters.revision
+    P.Recovery_rollover_control.Basis.create
+      (Window.scope active)
+      ~revision:state.counters.revision
     |> source_result
   in
   let current = Reply.{ basis; message_count = facts active } in
@@ -183,10 +216,11 @@ let project work state ledger visibility ~max_payload_bytes ~archive_history =
     | Some (previous, operation) ->
       let expired = Window.equal_state (Window.state previous) Expired in
       let previous_facts =
-        Reply.{ scope = Window.scope previous
-               ; expired
-               ; message_count = if expired then None else facts previous
-               }
+        Reply.
+          { scope = Window.scope previous
+          ; expired
+          ; message_count = (if expired then None else facts previous)
+          }
       in
       (match committed_receipt state active previous operation with
        | None -> Ok (Some previous_facts, None)
@@ -196,8 +230,16 @@ let project work state ledger visibility ~max_payload_bytes ~archive_history =
            match expired, committed.checkpoint with
            | false, Checkpointed checkpoint ->
              within_work (fun () ->
-               checkpoint_target work ledger visibility previous ~max_payload_bytes
-                 ~archive_history exact committed checkpoint)
+               checkpoint_target
+                 work
+                 ledger
+                 visibility
+                 previous
+                 ~max_payload_bytes
+                 ~archive_history
+                 exact
+                 committed
+                 checkpoint)
              |> Result.ok
              |> Option.join
            | true, _ | false, Archive_only _ -> None
@@ -207,7 +249,15 @@ let project work state ledger visibility ~max_payload_bytes ~archive_history =
   Reply.Available { current; previous; commit }
 ;;
 
-let read store ~handle ~checkpoint ~current ~max_frame_bytes ~max_payload_bytes (request : Wire.t) =
+let read
+      store
+      ~handle
+      ~checkpoint
+      ~current
+      ~max_frame_bytes
+      ~max_payload_bytes
+      (request : Wire.t)
+  =
   let open Result.Let_syntax in
   let%bind (accepted : Session_state.t) =
     current () |> Result.map_error ~f:(fun _ -> Source.Denied)
@@ -225,18 +275,23 @@ let read store ~handle ~checkpoint ~current ~max_frame_bytes ~max_payload_bytes 
       Source.with_allowance store ~handle ~checkpoint ~f:(fun work ->
         Work.borrow work store ~handle ~f:(fun () ->
           within_work (fun () ->
-            let%bind visibility = Recovery_visibility.create ~work accepted ~owner:request.session
-              |> source_result in
+            let%bind visibility =
+              Recovery_visibility.create ~work accepted ~owner:request.session
+              |> source_result
+            in
             (* A committed target and its predecessor count often use the same
                exact rollover archive. Keep one decoded root within this borrow. *)
             let recent = ref None in
             let archive_history root =
               let%bind () = check () in
               match !recent with
-              | Some (cached, history) when Ledger.Source.equal (Archive cached) (Archive root) -> Ok history
+              | Some (cached, history)
+                when Ledger.Source.equal (Archive cached) (Archive root) -> Ok history
               | _ ->
                 recent := None;
-                let%map history = Source.read_archive_history work handle accepted root ~max_frame_bytes in
+                let%map history =
+                  Source.read_archive_history work handle accepted root ~max_frame_bytes
+                in
                 recent := Some (root, history);
                 history
             in

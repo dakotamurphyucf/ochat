@@ -16,9 +16,9 @@ let%expect_test
     |> List.dedup_and_sort ~compare:String.compare
   in
   let rollover_host = "lib/chatml/chatml_context_rollover.ml" in
-  assert
-    (List.exists V.runtime_features ~f:(fun feature ->
-       List.mem feature.implementation_paths rollover_host ~equal:String.equal));
+  assert (
+    List.exists V.runtime_features ~f:(fun feature ->
+      List.mem feature.implementation_paths rollover_host ~equal:String.equal));
   [%test_eq: string list]
     (S.implementation_sources sources
      |> List.map ~f:(fun source -> source.S.path)

@@ -248,7 +248,8 @@ let run env home =
     admit mixed ~key:a ~reference:first ~origin:embedded_origin ~unsent:yes
   in
   let checkpoint, payload =
-    Draft.load (store ()) inactive_owner inactive ~still_mounted:mounted |> Option.value_exn
+    Draft.load (store ()) inactive_owner inactive ~still_mounted:mounted
+    |> Option.value_exn
   in
   Entry.set_checkpoint inactive checkpoint;
   restore inactive (Option.value_exn payload);
@@ -268,10 +269,17 @@ let run env home =
      assert (Option.equal Store.equal_revision previous revision)
    | _ -> failwith "Discard must retire only the delivered predecessor");
   let contents = Store.read (store ()) a (Option.value_exn previous) |> ok in
-  Store.apply ~review (store ()) [ Keep { key = a; previous; contents } ] ~still_current:yes
+  Store.apply
+    ~review
+    (store ())
+    [ Keep { key = a; previous; contents } ]
+    ~still_current:yes
   |> ok;
   (match
-     Store.apply ~review (store ()) (Draft.changes discard)
+     Store.apply
+       ~review
+       (store ())
+       (Draft.changes discard)
        ~still_current:(Draft.still_current discard)
    with
    | Error Changed -> ()

@@ -376,7 +376,8 @@ let check_registration_source state ~scope (binding : Authored.t) =
 let check_checkpoint_registration (state : Session_state.t) checkpoint =
   let open Result.Let_syntax in
   match Checkpoint.recipe checkpoint with
-  | Owner_selection _ | Canonical_only _ -> conflict "checkpoint is not an authored registration"
+  | Owner_selection _ | Canonical_only _ ->
+    conflict "checkpoint is not an authored registration"
   | Authored binding ->
     let scope = (Checkpoint.expected checkpoint).scope in
     let%bind invocation = lookup_invocation state binding in
@@ -465,7 +466,8 @@ let check_acknowledgment state binding invocation ~covered ~suffix =
 let check_checkpoint ?checkpoint_history (state : Session_state.t) checkpoint =
   let open Result.Let_syntax in
   match Checkpoint.recipe checkpoint with
-  | Owner_selection _ | Canonical_only _ -> conflict "checkpoint is not an authored registration"
+  | Owner_selection _ | Canonical_only _ ->
+    conflict "checkpoint is not an authored registration"
   | Authored binding ->
     let scope = (Checkpoint.expected checkpoint).scope in
     let%bind () = check_metadata state ~scope binding in

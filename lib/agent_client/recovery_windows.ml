@@ -173,7 +173,9 @@ end
 let checkpoint_and_rollover_on endpoint request =
   let open Result.Let_syntax in
   let%bind result =
-    send endpoint ~feature:Control.checkpoint_feature
+    send
+      endpoint
+      ~feature:Control.checkpoint_feature
       (Control.Checkpoint_request.session request)
       (Checkpoint_and_rollover request)
   in

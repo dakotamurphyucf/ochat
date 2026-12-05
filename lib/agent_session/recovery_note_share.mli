@@ -84,9 +84,13 @@ val resolve_until
   -> now:Agent_protocol.Timestamp.t
   -> ( Recovery_notes.Catalog.selection
        * (now:Agent_protocol.Timestamp.t -> (unit, Agent_protocol.Error.t) result)
-     , Agent_protocol.Error.t )
-     result
-(** Body-free predicates over the authoritative source grant. *)
+       , Agent_protocol.Error.t )
+       result
+
+(** {2 Source grant projections}
+
+    Body-free checks and status over the authoritative source grant. *)
+
 val delivered
   :  t
   -> source_generation:int

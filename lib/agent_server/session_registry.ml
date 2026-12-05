@@ -1906,8 +1906,11 @@ let read_indexed_checked t session_id ~f =
       binding
     | Indexed _ ->
       Error
-        (Agent_protocol.Error.create Invalid_state
-           ~message:"indexed observation is ineligible" ~retryable:false ())
+        (Agent_protocol.Error.create
+           Invalid_state
+           ~message:"indexed observation is ineligible"
+           ~retryable:false
+           ())
     | Loaded _ -> unavailable ()
   in
   with_read_snapshot t ~capture ~check_current (function

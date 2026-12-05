@@ -300,7 +300,8 @@ type t =
       -> Agent_session.Session_actor.t option ref
       -> Agent_session.Goal_native_metadata_service.t
   ; successor_guidance :
-      Agent_session.Session_actor.t option ref -> Agent_session.Script_tool_calls.successor_guidance
+      Agent_session.Session_actor.t option ref
+      -> Agent_session.Script_tool_calls.successor_guidance
   ; recovery_history_service :
       Agent_session.Session_actor.t option ref
       -> Agent_session.Recovery_history_native_service.t
@@ -481,8 +482,8 @@ let permission_profile_revision t digest =
        ~error:
          (unavailable
             Configuration_invalid
-            "the session's pinned permission profile revision is unavailable. Reopen \
-             the host with the original authorized permission profile or choose another \
+            "the session's pinned permission profile revision is unavailable. Reopen the \
+             host with the original authorized permission profile or choose another \
              session.")
 ;;
 
@@ -2452,13 +2453,7 @@ let with_recovery_note_source t ~source ~reader reference ~f =
            f disclosure))
 ;;
 
-let with_recovery_note_operation_selection
-      t
-      ~recipient
-      ~operation_id
-      reference
-      ~prepare
-  =
+let with_recovery_note_operation_selection t ~recipient ~operation_id reference ~prepare =
   let module P = Agent_protocol in
   let module A = Agent_session in
   let module Actor = A.Session_actor.Recovery_note_shares in
@@ -2511,17 +2506,32 @@ let with_recovery_note_operation_selection
     prepare ~get:(fun () -> select ~f:Result.return) ~recheck)
 ;;
 
-let prepare_recovery_note_operation_delivery t ~recipient ~operation_id reference ~admit ~render =
+let prepare_recovery_note_operation_delivery
+      t
+      ~recipient
+      ~operation_id
+      reference
+      ~admit
+      ~render
+  =
   let module Delivery = Inference_runtime.Protected_delivery in
-  with_recovery_note_operation_selection t ~recipient ~operation_id reference
+  with_recovery_note_operation_selection
+    t
+    ~recipient
+    ~operation_id
+    reference
     ~prepare:(fun ~get ~recheck ->
       let open Result.Let_syntax in
       let%map () = Result.bind (get ()) ~f:admit in
       let materialize () =
-        Result.bind (get ()) ~f:render |> Result.map_error ~f:(fun _ -> Delivery.Unavailable)
+        Result.bind (get ()) ~f:render
+        |> Result.map_error ~f:(fun _ -> Delivery.Unavailable)
       in
       Agent_session.Recovery_note_native_service.
-        { custody = recovery_note_source_custody t (Agent_session.Recovery_note_share.Reference.source reference)
+        { custody =
+            recovery_note_source_custody
+              t
+              (Agent_session.Recovery_note_share.Reference.source reference)
         ; materialize
         ; refresh = (fun ~scope:_ -> recheck ())
         })
@@ -2690,7 +2700,9 @@ let native_script_tools
     tools
     (recovery_note_native_service t actor_ref)
   |> fun tools ->
-  Agent_session.Script_tool_calls.with_successor_guidance tools (t.successor_guidance actor_ref)
+  Agent_session.Script_tool_calls.with_successor_guidance
+    tools
+    (t.successor_guidance actor_ref)
   |> fun tools ->
   Agent_session.Script_tool_calls.with_recovery_context_service
     tools
@@ -14641,9 +14653,14 @@ module Recovery_source_host = struct
       with
       | Eio.Time.Timeout -> Error Source.Unavailable)
   ;;
+
   let with_source t source ~authorize ~f =
-    with_observed_source t source ~authorize
-      ~f:(fun handle ~observation ~current ~check_owner:_ -> f handle ~observation ~current)
+    with_observed_source
+      t
+      source
+      ~authorize
+      ~f:(fun handle ~observation ~current ~check_owner:_ ->
+        f handle ~observation ~current)
   ;;
 end
 
@@ -14707,16 +14724,28 @@ module Recovery_history = struct
     let module O = Agent_session.Session_actor.Resource_observation in
     let module Projection = Agent_session.Recovery_context_facts_projection in
     let open Result.Let_syntax in
-    let denied () = unavailable Permission_denied "context window facts are unavailable" in
+    let denied () =
+      unavailable Permission_denied "context window facts are unavailable"
+    in
     let changed () =
-      P.Error.create Conflict ~message:"context window facts changed before release"
-        ~retryable:true ()
+      P.Error.create
+        Conflict
+        ~message:"context window facts changed before release"
+        ~retryable:true
+        ()
     in
     let checkpoint = source_checkpoint t in
-    Recovery_source_host.with_observed_source t request.session ~authorize
+    Recovery_source_host.with_observed_source
+      t
+      request.session
+      ~authorize
       ~f:(fun handle ~observation ~current ~check_owner ->
         let%map facts, accepted =
-          Projection.read t.store ~handle ~checkpoint ~current
+          Projection.read
+            t.store
+            ~handle
+            ~checkpoint
+            ~current
             ~max_frame_bytes:t.limits.snapshot_payload_limit
             ~max_payload_bytes:t.limits.max_journal_payload
             request
@@ -14735,12 +14764,23 @@ module Recovery_history = struct
       | Limit | Budget_exhausted ->
         unavailable Resource_limit "context window facts exceed source examination limits"
       | Unavailable | Withdrawn | Expired | Missing | Corrupt | Unsupported ->
-        P.Error.create Interrupted ~message:"context window facts could not be verified"
-          ~retryable:true ())
+        P.Error.create
+          Interrupted
+          ~message:"context window facts could not be verified"
+          ~retryable:true
+          ())
   ;;
 
-  let inspect_rollover t ~on_release ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force
-        (request : P.Recovery_rollover_control.Inspect.t) =
+  let inspect_rollover
+        t
+        ~on_release
+        ~checkpoint_control
+        ~actor
+        ~authorize
+        ~authorize_writer
+        ~authorize_force
+        (request : P.Recovery_rollover_control.Inspect.t)
+    =
     let module A = Agent_session.Session_actor in
     let module Status = P.Recovery_rollover_control.Status in
     let open Result.Let_syntax in
@@ -14753,7 +14793,13 @@ module Recovery_history = struct
         ~f:(fun _handle ~observation ~current ~check_owner ->
           let inspect () =
             A.inspect_context_rollover
-              observation ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force request
+              observation
+              ~checkpoint_control
+              ~actor
+              ~authorize
+              ~authorize_writer
+              ~authorize_force
+              request
           in
           let outcome = inspect () in
           let%map _ = current () |> Result.map_error ~f:(fun _ -> Source.Denied) in
@@ -14805,24 +14851,35 @@ module Recovery_history = struct
           ~authorize
           ~f:(fun _handle ~observation ~current ~check_owner ->
             let module O = Agent_session.Session_actor.Resource_observation in
-            let list () = O.list_recovery_windows observation ~actor ~generation ~state page in
+            let list () =
+              O.list_recovery_windows observation ~actor ~generation ~state page
+            in
             let result = list () in
             let%map _ = current () |> Result.map_error ~f:(fun _ -> Source.Denied) in
             Result.map result ~f:(fun accepted ->
               let check () =
-                let%bind () = check_owner () |> Result.map_error ~f:(fun _ -> denied ()) in
+                let%bind () =
+                  check_owner () |> Result.map_error ~f:(fun _ -> denied ())
+                in
                 let%bind latest =
                   O.check_recovery_current observation
                   |> Result.map_error ~f:(fun _ -> denied ())
                 in
                 let%bind () = authorize latest in
                 let%bind observed = list () in
-                let same_row (first : P.Recovery_query.Summary.t) (second : P.Recovery_query.Summary.t) =
+                let same_row
+                      (first : P.Recovery_query.Summary.t)
+                      (second : P.Recovery_query.Summary.t)
+                  =
                   P.Recovery_window.Scope.equal first.scope second.scope
                   && P.Recovery_query.State.equal first.state second.state
                 in
-                if List.equal same_row accepted.items observed.items
-                   && Option.equal P.Page.Cursor.equal accepted.next_cursor observed.next_cursor
+                if
+                  List.equal same_row accepted.items observed.items
+                  && Option.equal
+                       P.Page.Cursor.equal
+                       accepted.next_cursor
+                       observed.next_cursor
                 then Ok ()
                 else Error (denied ())
               in
@@ -14846,7 +14903,19 @@ module Recovery_history = struct
       query
   ;;
 
-  let read_selected_text t ?on_release ~allow_canonical_append ~authorize selection ~view ~part ~start ~stop ?max_bytes () =
+  let read_selected_text
+        t
+        ?on_release
+        ~allow_canonical_append
+        ~authorize
+        selection
+        ~view
+        ~part
+        ~start
+        ~stop
+        ?max_bytes
+        ()
+    =
     let citation =
       match selection with
       | Text.Canonical citation | Prepared { citation; _ } -> citation
@@ -14882,31 +14951,43 @@ module Recovery_history = struct
             in
             let range = P.History_text.read ?max_bytes selected ~start ~stop in
             checkpoint ();
-            let%map accepted = current () |> Result.map_error ~f:(fun _ -> Source.Denied) in
+            let%map accepted =
+              current () |> Result.map_error ~f:(fun _ -> Source.Denied)
+            in
             let still_selected =
               match allow_canonical_append, selection, view with
               | true, Text.Canonical citation, Text.Ordinary ->
                 Agent_session.Recovery_ordinary_selection.check accepted citation
-                |> Result.ok |> Option.value ~default:(fun _ -> false)
+                |> Result.ok
+                |> Option.value ~default:(fun _ -> false)
               | _ -> phys_equal accepted
             in
             Result.map range ~f:(fun slice ->
               Option.iter on_release ~f:(fun register ->
                 register (fun () ->
                   let denied () =
-                    P.Error.create Permission_denied ~message:"recovery text authority expired"
-                      ~retryable:false ()
+                    P.Error.create
+                      Permission_denied
+                      ~message:"recovery text authority expired"
+                      ~retryable:false
+                      ()
                   in
-                  let%bind () = check_owner () |> Result.map_error ~f:(fun _ -> denied ()) in
+                  let%bind () =
+                    check_owner () |> Result.map_error ~f:(fun _ -> denied ())
+                  in
                   let%bind latest =
-                    Agent_session.Session_actor.Resource_observation.check_recovery_current
+                    Agent_session.Session_actor.Resource_observation
+                    .check_recovery_current
                       observation
                     |> Result.map_error ~f:(fun _ -> denied ())
                   in
                   (* The slice was read under this immutable source snapshot. A change
                      between preparation and delivery requires a fresh bounded read. *)
-                  if still_selected latest
-                     && Agent_store.Session_store.retained_lifecycle_available t.store handle
+                  if
+                    still_selected latest
+                    && Agent_store.Session_store.retained_lifecycle_available
+                         t.store
+                         handle
                   then authorize latest
                   else Error (denied ())));
               slice)))
@@ -14916,8 +14997,18 @@ module Recovery_history = struct
   ;;
 
   let read_text t ?on_release ~authorize selection ~view ~part ~start ~stop ?max_bytes () =
-    read_selected_text t ?on_release ~allow_canonical_append:false ~authorize selection
-      ~view ~part ~start ~stop ?max_bytes ()
+    read_selected_text
+      t
+      ?on_release
+      ~allow_canonical_append:false
+      ~authorize
+      selection
+      ~view
+      ~part
+      ~start
+      ~stop
+      ?max_bytes
+      ()
   ;;
 end
 
@@ -14945,8 +15036,14 @@ module Successor_guidance = struct
     let open Result.Let_syntax in
     let text = Catalog.Content.to_string content in
     let%bind part = P.History_text.create ~index:0 ~text in
-    let%bind slice = P.History_text.read part ~start:0 ~stop:(String.length text) ~max_bytes:4096 in
-    Guidance.fragment ~reference ~text:slice.text ~more:(Option.is_some slice.next_offset) ~guard
+    let%bind slice =
+      P.History_text.read part ~start:0 ~stop:(String.length text) ~max_bytes:4096
+    in
+    Guidance.fragment
+      ~reference
+      ~text:slice.text
+      ~more:(Option.is_some slice.next_offset)
+      ~guard
   ;;
 
   let local t owner ~authorize reference selection =
@@ -14956,7 +15053,10 @@ module Successor_guidance = struct
       let%bind () = require (P.Session_ref.equal owner (Catalog.owner catalog)) in
       Catalog.read catalog selection |> Result.map_error ~f:(fun _ -> denied ())
     in
-    Recovery_source_host.with_observed_source t owner ~authorize
+    Recovery_source_host.with_observed_source
+      t
+      owner
+      ~authorize
       ~f:(fun _handle ~observation ~current ~check_owner ->
         let body =
           let%bind state = current () in
@@ -14976,7 +15076,11 @@ module Successor_guidance = struct
 
   let shared t recipient ~operation_id reference share =
     let source = A.Recovery_note_share.Reference.source share in
-    with_recovery_note_operation_selection t ~recipient ~operation_id share
+    with_recovery_note_operation_selection
+      t
+      ~recipient
+      ~operation_id
+      share
       ~prepare:(fun ~get ~recheck ->
         let%bind.Result content = get () in
         note reference content (guard t source ~refresh:recheck))
@@ -14984,31 +15088,52 @@ module Successor_guidance = struct
 
   let canonical t owner ~authorize reference (range : P.Recovery_text_range.t) =
     let open Result.Let_syntax in
-    let%bind () = require (P.Session_ref.equal owner (P.Recovery_text_range.session range)) in
+    let%bind () =
+      require (P.Session_ref.equal owner (P.Recovery_text_range.session range))
+    in
     let check = ref None in
     let%bind slice =
-      Recovery_history.read_selected_text t
+      Recovery_history.read_selected_text
+        t
         ~on_release:(fun release -> check := Some release)
-        ~allow_canonical_append:true ~authorize:(fun _ _ -> authorize)
-        (Canonical range.citation) ~view:Ordinary ~part:range.part ~start:range.start
-        ~stop:range.stop ~max_bytes:range.max_bytes ()
+        ~allow_canonical_append:true
+        ~authorize:(fun _ _ -> authorize)
+        (Canonical range.citation)
+        ~view:Ordinary
+        ~part:range.part
+        ~start:range.start
+        ~stop:range.stop
+        ~max_bytes:range.max_bytes
+        ()
       |> Result.map_error ~f:(fun _ -> denied ())
     in
     let%bind release = Result.of_option !check ~error:(denied ()) in
-    Guidance.fragment ~reference ~text:slice.text ~more:(Option.is_some slice.next_offset)
+    Guidance.fragment
+      ~reference
+      ~text:slice.text
+      ~more:(Option.is_some slice.next_offset)
       ~guard:(guard t owner ~refresh:(fun () () -> Result.is_ok (release ())))
   ;;
 
-  let create t actor_ref ~(input : A.Operation_worker.Input.t)
-        ~(capabilities : A.Operation_worker.Capabilities.t) =
+  let create
+        t
+        actor_ref
+        ~(input : A.Operation_worker.Input.t)
+        ~(capabilities : A.Operation_worker.Capabilities.t)
+    =
     Guidance.create ~select:(fun () ->
       let open Result.Let_syntax in
-      let%bind witness = Result.of_option capabilities.successor_hint_references ~error:(denied ()) in
+      let%bind witness =
+        Result.of_option capabilities.successor_hint_references ~error:(denied ())
+      in
       let%bind () = require (Ref.Witness.check_current witness) in
       let%bind original = capabilities.original_agent_actor () in
       let%bind original = Result.of_option original ~error:(denied ()) in
       let%bind actor = extension_actor actor_ref in
-      let%bind entry = Session_registry.find t.registry input.session_id |> Result.of_option ~error:(denied ()) in
+      let%bind entry =
+        Session_registry.find t.registry input.session_id
+        |> Result.of_option ~error:(denied ())
+      in
       let%bind () = require (phys_equal actor entry.actor) in
       let%bind owner = recovery_share_session t entry in
       let principal = Operator_authorization.principal original in
@@ -15020,7 +15145,9 @@ module Successor_guidance = struct
            && P.Principal.has_scope principal View_session_transcript
            && P.Id.Session.equal input.session_id state.identity.session_id
            && Int.equal input.session_generation state.identity.generation
-           && Authorization.session_creator_visible_to principal ~creator:state.identity.creating_principal)
+           && Authorization.session_creator_visible_to
+                principal
+                ~creator:state.identity.creating_principal)
       in
       let%bind observation = A.Session_actor.observe_resource_state actor in
       let check () = Result.bind (Observation.check_current observation) ~f:authorize in
@@ -15029,10 +15156,14 @@ module Successor_guidance = struct
         let%bind () = check () in
         match reference with
         | Ref.Local_note selection -> local t owner ~authorize reference selection
-        | Shared_note share -> shared t entry ~operation_id:input.operation.id reference share
+        | Shared_note share ->
+          shared t entry ~operation_id:input.operation.id reference share
         | Canonical_text range -> canonical t owner ~authorize reference range
       in
-      Ok (Ref.Witness.references witness, guard t owner ~refresh:(fun () () -> Result.is_ok (check ())), resolve))
+      Ok
+        ( Ref.Witness.references witness
+        , guard t owner ~refresh:(fun () () -> Result.is_ok (check ()))
+        , resolve ))
   ;;
 end
 
@@ -15441,7 +15572,10 @@ module Recovery_assets = struct
         let%bind _ = Observation.check_current observation in
         let%bind () =
           A.Writer_attachment.require_recovery_owner
-            state ~principal:principal.id ~attachment_id ~now:(fun () -> now t)
+            state
+            ~principal:principal.id
+            ~attachment_id
+            ~now:(fun () -> now t)
         in
         match state.recovery_windows with
         | Some ledger
@@ -15506,9 +15640,7 @@ module Recovery_note_shares = struct
   let management_revision t ~(source : Session_registry.entry) ~access =
     let open Result.Let_syntax in
     let%bind session = session t source in
-
     Actor.management_revision
-
       source.actor
       ~access
       ~check_owner:(check_owner t source ~session)
@@ -15517,13 +15649,20 @@ module Recovery_note_shares = struct
   let inspect_management t ~(source : Session_registry.entry) ~access path =
     let open Result.Let_syntax in
     let%bind session = session t source in
-    Actor.inspect_management source.actor ~access ~check_owner:(check_owner t source ~session) path
+    Actor.inspect_management
+      source.actor
+      ~access
+      ~check_owner:(check_owner t source ~session)
+      path
   ;;
 
   let check_management_now t ~(source : Session_registry.entry) ~access =
     let open Result.Let_syntax in
     let%bind session = session t source in
-    Actor.check_management_now source.actor ~access ~check_owner:(check_owner t source ~session)
+    Actor.check_management_now
+      source.actor
+      ~access
+      ~check_owner:(check_owner t source ~session)
   ;;
 
   let create t ~(source : Session_registry.entry) ~access ~recipient ~key request =
@@ -15615,8 +15754,11 @@ module Recovery_note_shares = struct
         match Session_registry.find t.registry source_id with
         | Some entry ->
           let%map disclosure =
-            Actor.select entry.actor ~check_owner:(check_owner t entry ~session:source)
-              ~reader reference
+            Actor.select
+              entry.actor
+              ~check_owner:(check_owner t entry ~session:source)
+              ~reader
+              reference
           in
           fun () -> Actor.materialize disclosure
         | None ->
@@ -15629,7 +15771,12 @@ module Recovery_note_shares = struct
                 && Int.equal observed.generation indexed.session.generation
                 && Int64.equal observed.revision indexed.session.revision
               then
-                Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
+                Actor.select_indexed
+                  state
+                  ~owner:source
+                  ~reader
+                  ~now:(fun () -> now t)
+                  reference
               else unavailable ())
           in
           fun () ->
@@ -15657,8 +15804,7 @@ module Recovery_note_shares = struct
 
   type operation_delivery = A.Recovery_note_native_service.delivery =
     { custody : Delivery.custody
-    ; materialize :
-        unit -> (History_entry.Payload.Output.t, Delivery.error) result
+    ; materialize : unit -> (History_entry.Payload.Output.t, Delivery.error) result
     ; refresh : scope:Transcript.Scope.t -> unit -> bool
     }
 
@@ -15996,6 +16142,7 @@ let recover_index_entry_with_selection t ~selection ?before_recovery index_entry
 
 module Recovery_note_delivery = struct
   module W = Agent_protocol.Recovery_note_delivery_control
+
   type 'a checked = 'a Recovery_note_delivery_service.checked
 
   let service t =
@@ -20729,7 +20876,8 @@ let create
     ; successor_guidance = (fun actor_ref -> Successor_guidance.create t actor_ref)
     ; recovery_history_service =
         (fun actor_ref -> recovery_history_native_service t actor_ref)
-    ; protected_source_authority = Inference_runtime.Protected_delivery.Lease.Authority.create ()
+    ; protected_source_authority =
+        Inference_runtime.Protected_delivery.Lease.Authority.create ()
     ; recovery_note_delivery = None
     ; recovery_asset_submissions = Recovery_asset_submission.create ()
     ; generated_creation_mutex = Eio.Mutex.create ()

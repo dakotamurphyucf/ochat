@@ -218,7 +218,8 @@ let discover_skills root ~actor ~limits ~checkpoint =
           match observe root actor member Skill ~limits ~remaining ~poll with
           | Ok candidate -> Ok (candidate :: candidates, issues)
           | Error Missing -> Ok (candidates, issues)
-          | Error (Source error) when aborts_skill_discovery error -> Error (Error.Source error)
+          | Error (Source error) when aborts_skill_discovery error ->
+            Error (Error.Source error)
           | Error Limit_exceeded -> Error Error.Limit_exceeded
           | Error error -> Ok (candidates, { Issue.member; error } :: issues)))
     in

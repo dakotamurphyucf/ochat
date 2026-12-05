@@ -297,9 +297,7 @@ let checkpoint_from_paths env ~snapshot_directory ~journal_directory =
          installed.snapshot
      with
      | Ok state ->
-       (match
-          journal_tail env journal_directory state
-        with
+       (match journal_tail env journal_directory state with
         | Error (Agent_store.Store_error.Missing _) -> None
         | result ->
           Some (Agent_session.Session_persistence.Restored.state (store_ok result)))

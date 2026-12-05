@@ -13,7 +13,10 @@ let limits = W.limits ~max_bytes:max_envelope_bytes ~max_fields:100 ~max_nodes:2
 let invalid message = Error (Protocol_error.invalid_request message)
 let admit json = Result.map (W.measure ~limits json) ~f:ignore
 let number n = `Number (Int.to_string n)
-let optional name encode value = Option.to_list (Option.map value ~f:(fun x -> name, encode x))
+
+let optional name encode value =
+  Option.to_list (Option.map value ~f:(fun x -> name, encode x))
+;;
 
 type t =
   { session : Session_ref.t
@@ -81,7 +84,10 @@ module Target = struct
     let%bind fields = W.fields json [ "citation"; "ordinal"; "excerpt" ] in
     let%bind citation = J.required_as fields "citation" Citation.of_json in
     let%bind ordinal =
-      J.required_as fields "ordinal" (J.bounded_int ~min:0 ~max:(Recovery_window.max_members - 1))
+      J.required_as
+        fields
+        "ordinal"
+        (J.bounded_int ~min:0 ~max:(Recovery_window.max_members - 1))
     in
     let%bind excerpt = J.optional_as fields "excerpt" Recovery_text_range.of_json in
     create citation ~ordinal ~excerpt
@@ -128,7 +134,9 @@ module Reply = struct
     && Int.equal request.generation (Scope.generation scope)
   ;;
 
-  let valid_count = Option.for_all ~f:(fun n -> n >= 0 && n <= Recovery_window.max_members)
+  let valid_count =
+    Option.for_all ~f:(fun n -> n >= 0 && n <= Recovery_window.max_members)
+  ;;
 
   let valid_commit (current : current) (previous : previous option) commit =
     match previous, commit.receipt.outcome with
@@ -140,7 +148,8 @@ module Reply = struct
         (not previous.expired)
         && (match quality with
             | Checkpointed -> true
-            | Archive_only_missing_checkpoint | Archive_only_unavailable_checkpoint -> false)
+            | Archive_only_missing_checkpoint | Archive_only_unavailable_checkpoint ->
+              false)
         && Scope.equal previous.scope (Citation.scope target.citation))
     | _ -> false
   ;;
@@ -154,22 +163,23 @@ module Reply = struct
         && valid_count current.message_count
         && Option.for_all previous ~f:(fun previous ->
           belongs request previous.scope
-          && not (Scope.equal current.basis.scope previous.scope)
+          && (not (Scope.equal current.basis.scope previous.scope))
           && valid_count previous.message_count
-          && (not previous.expired || Option.is_none previous.message_count))
+          && ((not previous.expired) || Option.is_none previous.message_count))
         && Option.for_all commit ~f:(valid_commit current previous)
     in
     if valid then Ok { request; view } else invalid "invalid context window facts"
   ;;
 
   let current_to_json (t : current) =
-    `Object (("basis", Basis.to_json t.basis) :: optional "message_count" number t.message_count)
+    `Object
+      (("basis", Basis.to_json t.basis) :: optional "message_count" number t.message_count)
   ;;
 
   let previous_to_json t =
     `Object
       ([ "scope", Scope.to_json t.scope
-       ; "expired", (if t.expired then `True else `False)
+       ; ("expired", if t.expired then `True else `False)
        ]
        @ optional "message_count" number t.message_count)
   ;;
@@ -186,13 +196,17 @@ module Reply = struct
       | Available { current; previous; commit } ->
         `Object
           (("current", current_to_json current)
-           :: (optional "previous" previous_to_json previous @ optional "commit" commit_to_json commit))
+           :: (optional "previous" previous_to_json previous
+               @ optional "commit" commit_to_json commit))
     in
     `Object [ "request", request_to_json t.request; "view", view ]
   ;;
 
   let count fields =
-    J.optional_as fields "message_count" (J.bounded_int ~min:0 ~max:Recovery_window.max_members)
+    J.optional_as
+      fields
+      "message_count"
+      (J.bounded_int ~min:0 ~max:Recovery_window.max_members)
   ;;
 
   let current_of_json json =

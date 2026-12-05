@@ -593,7 +593,8 @@ let show_rollup ?restore t view =
 let show_library t =
   match t.rollup_view with
   | Some (Catalog | Attention) -> show_rollup t Catalog
-  | None when Option.is_none (Library_browser.authority t.library) -> show_rollup t Catalog
+  | None when Option.is_none (Library_browser.authority t.library) ->
+    show_rollup t Catalog
   | None -> show_single_library t
 ;;
 
@@ -3549,7 +3550,9 @@ let inspect_quit t =
 
 let has_quit_drafts t documents =
   Drafts.requires_quit_review t.drafts
-  || Studio_draft_quit.requires_review documents ~edits:(Desktop_studio.file_edits t.studio)
+  || Studio_draft_quit.requires_review
+       documents
+       ~edits:(Desktop_studio.file_edits t.studio)
 ;;
 
 let quit_requires_review t =

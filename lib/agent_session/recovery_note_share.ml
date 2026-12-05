@@ -37,8 +37,9 @@ let resolve_until t ~source_generation ~recipient ~reference ~now =
          && Int.equal source_generation grant.source_generation
          && Incarnation.equal recipient grant.recipient ->
     let check_time ~now =
-      if P.Timestamp.compare now grant.issued_at >= 0
-         && P.Timestamp.compare now grant.expires_at < 0
+      if
+        P.Timestamp.compare now grant.issued_at >= 0
+        && P.Timestamp.compare now grant.expires_at < 0
       then Ok ()
       else unavailable_result ()
     in

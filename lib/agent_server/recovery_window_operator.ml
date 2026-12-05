@@ -160,20 +160,35 @@ let read_text t ~on_release (request : P.Recovery_text_range.t) =
   in
   let authorize _selection _view (state : A.Session_state.t) =
     let%bind () = require_feature t Range.feature in
-    if P.Principal.has_scope principal View_session_transcript
-       && Authorization.session_creator_visible_to principal ~creator:state.identity.creating_principal
+    if
+      P.Principal.has_scope principal View_session_transcript
+      && Authorization.session_creator_visible_to
+           principal
+           ~creator:state.identity.creating_principal
     then Ok ()
     else Error (error Permission_denied "recovery text is unavailable")
   in
-  History.read_text t.factory ~on_release ~authorize selection ~view:Ordinary
-    ~part:request.part ~start:request.start ~stop:request.stop ~max_bytes:request.max_bytes ()
+  History.read_text
+    t.factory
+    ~on_release
+    ~authorize
+    selection
+    ~view:Ordinary
+    ~part:request.part
+    ~start:request.start
+    ~stop:request.stop
+    ~max_bytes:request.max_bytes
+    ()
   |> Result.map ~f:Range.Reply.of_slice
   |> Result.map_error ~f:(function
     | History.Range error -> error
     | Source Denied -> error Permission_denied "recovery text is unavailable"
-    | Source (Limit | Budget_exhausted) -> error Resource_limit "recovery text examination limit"
-    | Source (Stale | Expired | Withdrawn) -> error Conflict "recovery text revision is no longer visible"
-    | Source (Missing | Unavailable | Unsupported | Corrupt) -> error Interrupted "recovery text source is unavailable")
+    | Source (Limit | Budget_exhausted) ->
+      error Resource_limit "recovery text examination limit"
+    | Source (Stale | Expired | Withdrawn) ->
+      error Conflict "recovery text revision is no longer visible"
+    | Source (Missing | Unavailable | Unsupported | Corrupt) ->
+      error Interrupted "recovery text source is unavailable")
 ;;
 
 let read_asset t ~on_release request =
@@ -251,7 +266,10 @@ let context_facts t ~on_release (request : P.Recovery_context_facts.t) =
   let feature = P.Recovery_context_facts.feature in
   let%bind.Result () = require_feature t feature in
   Session_factory.Recovery_history.context_facts
-    t.factory ~on_release ~authorize:(authorize_control ~feature t request.session) request
+    t.factory
+    ~on_release
+    ~authorize:(authorize_control ~feature t request.session)
+    request
 ;;
 
 let inspect_rollover t ~on_release (request : Control.Inspect.t) =
@@ -356,7 +374,17 @@ let followup t (entry : Session_registry.entry) ~on_release request =
   else (
     let authorize state =
       let%bind () = Session_registry.check_native_metadata_publication t.registry entry in
-      authorize_control_writer ~feature:F.feature t session (Some request.attachment_id) state
+      authorize_control_writer
+        ~feature:F.feature
+        t
+        session
+        (Some request.attachment_id)
+        state
     in
-    Recovery_followup_operator.execute entry.actor ~actor:t.actor ~authorize ~on_release request)
+    Recovery_followup_operator.execute
+      entry.actor
+      ~actor:t.actor
+      ~authorize
+      ~on_release
+      request)
 ;;

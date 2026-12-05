@@ -417,8 +417,6 @@ val owns_handle : t -> Handle.t -> bool
     Store/Handle ownership, locks, existing uncertainty and publication health. *)
 val retained_lifecycle_available : t -> Handle.t -> bool
 
-(** Create a bounded reader beneath an owned live session directory using
-    the issuing Store's filesystem. This does not grant transcript access. *)
 (** Serialize the private recovery asset journal for this actual retained
     Handle. Check physical ownership before and after the borrow; [f] must not
     recurse or await its owning actor. Acquire this borrow before Blob Store
@@ -437,6 +435,8 @@ val try_with_recovery_assets
   -> f:(env:Eio_unix.Stdenv.base -> ('a, Store_error.t) result)
   -> ('a option, Store_error.t) result
 
+(** Create a bounded reader beneath an owned live session directory using
+    the issuing Store's filesystem. This does not grant transcript access. *)
 val retained_reader
   :  t
   -> handle:Handle.t

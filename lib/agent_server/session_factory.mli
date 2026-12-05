@@ -786,8 +786,10 @@ module Recovery_history : sig
     -> checkpoint_control:bool
     -> actor:Operator_authorization.t
     -> authorize:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
-    -> authorize_writer:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
-    -> authorize_force:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> authorize_writer:
+         (Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> authorize_force:
+         (Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
     -> Agent_protocol.Recovery_rollover_control.Inspect.t
     -> (Agent_protocol.Recovery_rollover_control.Status.t, Agent_protocol.Error.t) result
 
@@ -956,7 +958,9 @@ end
     read authority enter through their distinct original access proofs. *)
 module Recovery_note_delivery : sig
   module W = Agent_protocol.Recovery_note_delivery_control
-  type 'a checked = ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
+  type 'a checked =
+    ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
 
   val observe
     :  t
@@ -1003,7 +1007,9 @@ module Recovery_note_shares : sig
     -> source:Session_registry.entry
     -> access:Agent_session.Recovery_note_access.t
     -> Agent_protocol.Recovery_note_share_control.Path.t option
-    -> (Agent_protocol.Recovery_note_share_control.Metadata.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_note_share_control.Metadata.t
+         , Agent_protocol.Error.t )
+         result
 
   val check_management_now
     :  t
@@ -1054,9 +1060,9 @@ module Recovery_note_shares : sig
     -> recipient:Session_registry.entry
     -> access:Agent_session.Recovery_note_access.t
     -> Agent_session.Recovery_note_share.Reference.t
-    -> ( (unit -> (Recovery_notes.Catalog.Content.t, Agent_protocol.Error.t) result)
-       , Agent_protocol.Error.t )
-       result
+    -> ( unit -> (Recovery_notes.Catalog.Content.t, Agent_protocol.Error.t) result
+         , Agent_protocol.Error.t )
+         result
 
   (** Protected provider input uses the exact still-running recipient operation
       and its live original custody instead of a completed native tool borrow. *)
@@ -1380,7 +1386,8 @@ val create_fresh_run_child
   -> owns_writer:(unit -> bool)
   -> reserving:(unit -> unit)
   -> ( Session_registry.entry * (unit -> (unit, Agent_protocol.Error.t) result)
-     , Agent_protocol.Error.t ) result
+       , Agent_protocol.Error.t )
+       result
 
 (** Prepare exact immutable request/policy/deadline before actual Job scope and
     any cold construction. Uses the same Factory policy as installed executor.

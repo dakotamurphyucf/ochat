@@ -270,7 +270,10 @@ let controlled_monotonic_clock real_clock =
   let module Epoch = struct
     type t =
       | Paused of Mtime.t
-      | Running of { logical : Mtime.t; real : Mtime.t }
+      | Running of
+          { logical : Mtime.t
+          ; real : Mtime.t
+          }
 
     let at t now =
       match t with

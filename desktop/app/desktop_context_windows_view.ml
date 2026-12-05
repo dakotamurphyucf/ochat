@@ -77,7 +77,12 @@ let committed_detail ~label (commit : Context.Facts.commit) =
   | Pending | Failed _ -> None
 ;;
 
-let previous t access ~checkpoint ({ index; summary; expanded; facts; commit } : Context.window) =
+let previous
+      t
+      access
+      ~checkpoint
+      ({ index; summary; expanded; facts; commit } : Context.window)
+  =
   let scope = summary.scope in
   let label = Printf.sprintf "Previous window %d" index in
   let count =
@@ -95,11 +100,7 @@ let previous t access ~checkpoint ({ index; summary; expanded; facts; commit } :
     Style.merge
       [ Theme.button_style ~kind:Quiet ~compact:false
       ; style
-          [ Min_height (px 26.)
-          ; Radius 5.
-          ; Padding_left (px 2.)
-          ; Justify_content Start
-          ]
+          [ Min_height (px 26.); Radius 5.; Padding_left (px 2.); Justify_content Start ]
       ]
   in
   let trigger =
@@ -161,8 +162,9 @@ let attempt_details t access ?commit (presentation : Context.presentation) =
           ]
       ]
     | Settled receipt ->
-      if Option.exists commit ~f:(fun (commit : Context.Facts.commit) ->
-           W.Receipt.equal commit.receipt receipt)
+      if
+        Option.exists commit ~f:(fun (commit : Context.Facts.commit) ->
+          W.Receipt.equal commit.receipt receipt)
       then []
       else receipt_details receipt
   in
@@ -198,13 +200,17 @@ let committed_details t access ~close_inspector (available : Context.available) 
     List.exists available.previous ~f:(fun window -> Option.is_some window.Context.commit)
   in
   let predecessor_action = if has_predecessor then [] else checkpoint in
-  latest, predecessor_action, List.map available.previous ~f:(previous t access ~checkpoint)
+  ( latest
+  , predecessor_action
+  , List.map available.previous ~f:(previous t access ~checkpoint) )
 ;;
 
 let checkpoint_availability : W.Status.checkpoint option -> _ = function
   | Some Can_checkpoint -> []
-  | Some Writer_required -> [ information "A read/write attachment is required to roll over." ]
-  | Some Settled_window_required -> [ information "Wait for the window to settle before rolling over." ]
+  | Some Writer_required ->
+    [ information "A read/write attachment is required to roll over." ]
+  | Some Settled_window_required ->
+    [ information "Wait for the window to settle before rolling over." ]
   | Some Durable_checkpoint_unavailable | None ->
     [ information "This runtime cannot create a durable checkpoint for this window." ]
 ;;
@@ -327,8 +333,8 @@ let sheet t access ~compact =
            ~size:13.
            ~tone:Secondary
            (Printf.sprintf
-              "Checkpoint %s, reviewed at revision r%Ld. A new window becomes active after \
-               the host commits the cut."
+              "Checkpoint %s, reviewed at revision r%Ld. A new window becomes active \
+               after the host commits the cut."
               window
               cut.revision))
       ~focus_cancel:true

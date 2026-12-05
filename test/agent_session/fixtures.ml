@@ -1236,8 +1236,7 @@ let prepared_legacy_callback_managers ?capability_registry env ~id ~source =
   let dir = Eio.Stdenv.cwd env in
   let sources = [ "callback.chatmd", raw ] in
   let authored =
-    Custody.authored ~root_file:"callback.chatmd" ~sources
-    |> Or_error.ok_exn
+    Custody.authored ~root_file:"callback.chatmd" ~sources |> Or_error.ok_exn
   in
   let parsed =
     CM.prepare_chat_inputs

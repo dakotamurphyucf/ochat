@@ -5589,7 +5589,11 @@ module Recovery_note_share_request = struct
         Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
         -> S.Receipt.t t
     | Deliver :
-        Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
+        Recovery_note_access.t
+        * check_owner
+        * target
+        * P.Idempotency_key.t
+        * S.create
         * (S.Receipt.t -> (unit, P.Error.t) result)
         -> S.Receipt.t t
     | Revoke :
@@ -5605,9 +5609,11 @@ module Recovery_rollover_request = struct
 
   type _ t =
     | Native_remaining :
-        Recovery_context_service.access -> Recovery_context_service.observation t
+        Recovery_context_service.access
+        -> Recovery_context_service.observation t
     | Native_new_window :
-        Recovery_context_service.access * P.Id.Context_window.t -> R.Receipt.t t
+        Recovery_context_service.access * P.Id.Context_window.t
+        -> R.Receipt.t t
     | Native_checkpoint :
         Recovery_context_service.access * Recovery_authored_checkpoint.Request.t
         -> Recovery_authored_checkpoint.Receipt.t t
@@ -5699,7 +5705,10 @@ module Soft_checkpoint_request = struct
     ; expected : O.Expected.t
     ; original : Operator_authorization.t
     ; policy : R.Context_capacity.Policy.t
-    ; candidate : (Recovery_checkpoint_candidate.t, Recovery_checkpoint_opportunity.unavailable) result
+    ; candidate :
+        ( Recovery_checkpoint_candidate.t
+          , Recovery_checkpoint_opportunity.unavailable )
+          result
     }
 
   type _ t =
@@ -6456,7 +6465,8 @@ type _ request =
       -> Agent_protocol.Session.t request
   | Adopt_deferred : Agent_protocol.Session.t request
   | Reserve_history_block :
-      Foreground_publication.t option * int -> History_id_source.reservation request
+      Foreground_publication.t option * int
+      -> History_id_source.reservation request
   | Commit_worker_entry : Foreground_publication.t * History_entry.t -> unit request
   | Prepare_authoring_input :
       Foreground_publication.t
@@ -7500,10 +7510,10 @@ let error code message = Agent_protocol.Error.create code ~message ~retryable:fa
 
 let require_recovery_backend t =
   let open Result.Let_syntax in
-  let unavailable () = error Persistence_error "canonical recovery writer is unavailable" in
-  let%bind backend =
-    Result.of_option t.canonical_persistence ~error:(unavailable ())
+  let unavailable () =
+    error Persistence_error "canonical recovery writer is unavailable"
   in
+  let%bind backend = Result.of_option t.canonical_persistence ~error:(unavailable ()) in
   if Canonical_backend_binding_data.is_available backend
   then Ok backend
   else Error (unavailable ())
@@ -7615,7 +7625,6 @@ module Resource_observation = struct
       && Option.equal Int64.equal original.parent_stop_epoch current.parent_stop_epoch
       && (phys_equal original.spec current.spec
           || Resource_identity.equal
-
                t.resource_identity
                (Resource_identity.capture current.spec))
     then Ok current
@@ -7640,7 +7649,12 @@ module Resource_observation = struct
     let open Result.Let_syntax in
     let%bind current = check_recovery_current t in
     Recovery_window_page.list
-      (Lazy.force t.actor.recovery_window_cursor) current ~actor ~generation ~state page
+      (Lazy.force t.actor.recovery_window_cursor)
+      current
+      ~actor
+      ~generation
+      ~state
+      page
   ;;
 end
 
@@ -13330,10 +13344,7 @@ end
 (* A live source lease still owns every existing coordinate. The physical
    first submission may append only the selected pending suffix and its exact
    derived locator extension. It cannot move or reinterpret an existing row. *)
-let is_protected_successor_append
-      t
-      ~(requested : Session_transition.t)
-      (selected, attempt)
+let is_protected_successor_append t ~(requested : Session_transition.t) (selected, attempt)
   =
   let module P = Agent_protocol in
   let selected : Foreground_successor.t = selected in
@@ -13353,15 +13364,19 @@ let is_protected_successor_append
   Option.exists t.foreground_successor ~f:(phys_equal selected)
   && Option.is_none selected.admitted
   && Option.exists selected.prepared ~f:(fun prepared ->
-       Inference_runtime.Prepared.owns_attempt prepared attempt)
+    Inference_runtime.Prepared.owns_attempt prepared attempt)
   && owns_phase t.state ~admitted:false
   && owns_phase requested.state ~admitted:true
   && List.equal P.History.equal_entry previous same_prefix
-  && List.equal P.History.equal_entry added (Recovery_rollover_input.entries selected.input)
-  && (match Recovery_window_capture.append t.state added with
-      | Ok expected ->
-        Option.equal Recovery_window_ledger.equal expected requested.state.recovery_windows
-      | Error _ -> false)
+  && List.equal
+       P.History.equal_entry
+       added
+       (Recovery_rollover_input.entries selected.input)
+  &&
+  match Recovery_window_capture.append t.state added with
+  | Ok expected ->
+    Option.equal Recovery_window_ledger.equal expected requested.state.recovery_windows
+  | Error _ -> false
 ;;
 
 let check_protected_source_write t ~(requested : Session_transition.t) ~successor_append =
@@ -13897,8 +13912,11 @@ let install
     persist_transition
       ?protected_successor_append
       ?commit_observation:
-        (match causal_root_acknowledgement, constructor_job_control, model_turn_writer with
-         | Some write, None, None -> Some (Session_commit_attempt.observation write.writer)
+        (match
+           causal_root_acknowledgement, constructor_job_control, model_turn_writer
+         with
+         | Some write, None, None ->
+           Some (Session_commit_attempt.observation write.writer)
          | None, Some (_, plan), None ->
            Some
              (Session_commit_attempt.observation
@@ -14227,7 +14245,9 @@ let transition
       let model_turn_writer =
         Option.map check_model_turn_at_writer ~f:(fun check_at_writer ->
           Session_commit_observation.Owner.create_guarded
-            ~previous:t.state ~candidate:transition ~check_at_writer)
+            ~previous:t.state
+            ~candidate:transition
+            ~check_at_writer)
       in
       let%map () =
         install
@@ -14434,7 +14454,8 @@ module Held_inference_allocation_acknowledgement = struct
 end
 
 let recovery_attempt_deltas receipts =
-  List.map receipts ~f:(fun receipt -> Session_delta.Recovery_effective_attempt_changed receipt)
+  List.map receipts ~f:(fun receipt ->
+    Session_delta.Recovery_effective_attempt_changed receipt)
 ;;
 
 let check_recovery_admission t candidate =
@@ -14957,7 +14978,9 @@ let acknowledge_inference ?owned_graph ?run_preparation t owner handle attempt =
            (Inference_owner.Registration.configuration registration)
            (Inference_runtime.Attempt.configuration attempt)
     then Ok ()
-    else Error (error Conflict "recovery acknowledgement is from another prepared configuration")
+    else
+      Error
+        (error Conflict "recovery acknowledgement is from another prepared configuration")
   in
   let%bind ledger =
     Inference_ledger.set_state t.state.inference_ledger handle Running
@@ -15148,7 +15171,9 @@ let release_inference ?owned_graph ?run_preparation t owner handle =
     | Some _ -> owned_graph
     | None -> Some (select_factual_graph t owner Preserve)
   in
-  let%map () = commit_inference_ledger ?owned_graph ?run_preparation ~recovery_attempts t ledger in
+  let%map () =
+    commit_inference_ledger ?owned_graph ?run_preparation ~recovery_attempts t ledger
+  in
   Graph_owner.release
     owner
     ~ledger:t.state.inference_ledger
@@ -15245,10 +15270,12 @@ let finish_inference_owner ?owned_graph ?run_preparation t owner =
         Graph_owner.iter_registrations owner ~f:(fun registration ->
           let handle = Inference_owner.Registration.handle registration in
           let delivery =
-            Option.map (Inference_owner.Registration.attempt registration)
+            Option.map
+              (Inference_owner.Registration.attempt registration)
               ~f:Inference_runtime.Attempt.delivery
           in
-          Option.iter (Recovery_effective_receipts.release t.state handle ~delivery)
+          Option.iter
+            (Recovery_effective_receipts.release t.state handle ~delivery)
             ~f:(fun receipt -> receipts := receipt :: !receipts));
         List.rev !receipts)
     in
@@ -20584,13 +20611,14 @@ let claim_invocation t operation_id (invocation : Agent_protocol.Invocation.t) =
     let context = dispatched.P.Invocation.context in
     let%bind () =
       if
-        String.equal context.tool_name
+        String.equal
+          context.tool_name
           (Recovery_context_service.name Recovery_context_service.New_window)
         &&
-        (match context.origin with
-         | Model -> Option.is_some context.call_entry_id
-         | Script -> Option.is_some context.parent_invocation
-         | Moderator | Delegated_agent | External_adapter -> false)
+        match context.origin with
+        | Model -> Option.is_some context.call_entry_id
+        | Script -> Option.is_some context.parent_invocation
+        | Moderator | Delegated_agent | External_adapter -> false
       then Some ()
       else None
     in
@@ -22785,10 +22813,8 @@ let callback_actor_after_current t ~scope =
      | Some custody ->
        let%map actor = Execution_custody.actor custody in
        Some
-         (Operator_authorization.restrict
-            actor
-            ~is_current:(fun () ->
-              Result.is_ok (check_callback_inference_current t scope))))
+         (Operator_authorization.restrict actor ~is_current:(fun () ->
+            Result.is_ok (check_callback_inference_current t scope))))
 ;;
 
 let callback_agent_actor t ~scope =
@@ -26106,13 +26132,19 @@ let context_capacity_selection t ~owner ~target =
     Option.exists t.state.recovery_windows ~f:(fun ledger ->
       Agent_protocol.Session_ref.equal owner (Recovery_window_ledger.owner ledger))
   in
-  Session_context_capacity.Selection.select t.context_capacity_host ~owner ~target ~opted_in
+  Session_context_capacity.Selection.select
+    t.context_capacity_host
+    ~owner
+    ~target
+    ~opted_in
   |> Option.map ~f:(fun selection ->
     Session_context_capacity.Selection.require_worker
       selection
       ~automatic:
         (opted_in ()
-         && Option.exists t.operation_worker ~f:Operation_worker.supports_capacity_rollover))
+         && Option.exists
+              t.operation_worker
+              ~f:Operation_worker.supports_capacity_rollover))
 ;;
 
 let context_capacity_basis t target =
@@ -26255,7 +26287,8 @@ let capture_recovery_preparation t capture input ~configuration ~binding_is_curr
   | Some record ->
     let previous = t.state in
     let run_preparation =
-      Option.map t.run_source_binding ~f:(fun binding -> binding.Source_binding.preparation)
+      Option.map t.run_source_binding ~f:(fun binding ->
+        binding.Source_binding.preparation)
     in
     let%bind candidate =
       prepare_transition
@@ -26461,7 +26494,8 @@ let root_configuration_context t (publication : Foreground_publication.t) ~autom
              { candidate; for_attempt; approve_call; settle })
   in
   Configuration_capture.root_port
-    ~select_checkpoint:(fun capture -> Option.some_if automatic (select_checkpoint capture))
+    ~select_checkpoint:(fun capture ->
+      Option.some_if automatic (select_checkpoint capture))
     ~begin_capture:(fun () ->
       call t (Begin_configuration_capture (operation_id, automatic)))
     ~publish_capacity:(fun capture observation ->
@@ -27377,7 +27411,9 @@ let run_compaction t operation selection port installed allocator history =
   try
     Eio.Switch.run (fun operation_switch ->
       let cancel () = Eio.Switch.fail operation_switch Compaction_cancel_requested in
-      match call t ~priority:Priority (Worker_ready (Compaction operation_id, cancel)) with
+      match
+        call t ~priority:Priority (Worker_ready (Compaction operation_id, cancel))
+      with
       | Error failure -> Compaction_failed failure
       | Ok () ->
         Eio.Switch.check operation_switch;
@@ -27779,11 +27815,14 @@ let ordinary_model_registration t operation_id attempt =
     let selected = ref None in
     Graph_owner.iter_registrations owner ~f:(fun registration ->
       let handle = Inference_owner.Registration.handle registration in
-      if Option.exists (Inference_ledger.Handle.operation_id handle)
-           ~f:(Agent_protocol.Id.Operation.equal operation_id)
-         && Option.is_none (Inference_ledger.Handle.invocation_id handle)
-         && Option.exists (Inference_owner.Registration.attempt registration)
-              ~f:(phys_equal attempt)
+      if
+        Option.exists
+          (Inference_ledger.Handle.operation_id handle)
+          ~f:(Agent_protocol.Id.Operation.equal operation_id)
+        && Option.is_none (Inference_ledger.Handle.invocation_id handle)
+        && Option.exists
+             (Inference_owner.Registration.attempt registration)
+             ~f:(phys_equal attempt)
       then selected := Some (owner, registration));
     !selected)
 ;;
@@ -27799,15 +27838,20 @@ let admit_ordinary_model_write
   let operation_id = publication.operation.id in
   let missing () = error Conflict "ordinary model admission lost its running attempt" in
   let%bind owner, registration =
-    Result.of_option (ordinary_model_registration t operation_id attempt) ~error:(missing ())
+    Result.of_option
+      (ordinary_model_registration t operation_id attempt)
+      ~error:(missing ())
   in
   let handle = Inference_owner.Registration.handle registration in
   let check () =
     let%bind () = require_runtime_admission t in
     let%bind () =
-      if Option.exists
-           (Graph_owner.registration owner ~ordinal:(Inference_ledger.Handle.ordinal handle))
-           ~f:(phys_equal registration)
+      if
+        Option.exists
+          (Graph_owner.registration
+             owner
+             ~ordinal:(Inference_ledger.Handle.ordinal handle))
+          ~f:(phys_equal registration)
       then Ok ()
       else Error (missing ())
     in
@@ -27815,8 +27859,12 @@ let admit_ordinary_model_write
     let%bind admission = operation_agent_admission t operation_id in
     let%bind () = Option.value_map admission ~default:(Ok ()) ~f:check_agent_admission in
     let%bind () =
-      if Atomic.get publication.live
-         && Foreground_publication.matches publication ~selected:t.foreground_publication ~state:t.state
+      if
+        Atomic.get publication.live
+        && Foreground_publication.matches
+             publication
+             ~selected:t.foreground_publication
+             ~state:t.state
       then Ok ()
       else Error (error Conflict "ordinary model admission lost its original foreground")
     in
@@ -28328,12 +28376,10 @@ let invocation_agent_actor t execution invocation =
   in
   Ok
     (Option.map actor ~f:(fun actor ->
-       Operator_authorization.restrict
-         actor
-         ~is_current:(fun () ->
-           Atomic.get execution.authority_live
-           && Result.is_ok (check_execution_descendant t (Inference_invocation execution))
-           && owner_current ())))
+       Operator_authorization.restrict actor ~is_current:(fun () ->
+         Atomic.get execution.authority_live
+         && Result.is_ok (check_execution_descendant t (Inference_invocation execution))
+         && owner_current ())))
 ;;
 
 (* Caller preparation is a fresh-effect boundary. Existing settlement selectors
@@ -30568,7 +30614,10 @@ let run_worker
   | Error failure -> Operation_worker.Failed failure
   | Ok id_source ->
     let buffer =
-      Live_event_buffer.create ~capacity:2_048 ~session_id:publication.session ~operation_id
+      Live_event_buffer.create
+        ~capacity:2_048
+        ~session_id:publication.session
+        ~operation_id
     in
     let capabilities = worker_capabilities t worker publication id_source buffer in
     let input =
@@ -32423,10 +32472,12 @@ let goal_operator_query t ~actor ~authorize ~session query =
            ~now:(t.services.now ())
          |> Option.filter ~f:(fun selected ->
            let run = Goal_operator_input_admission.run selected in
-           Option.for_all (Run_authorities.find t.run_authorities run.id) ~f:(fun binding ->
-             let scope = Run_authorities.scope binding in
-             Result.is_ok (Run_admission.Scope.authorize scope t.state)
-             && Result.is_ok (Run_admission.Scope.check_current scope)))
+           Option.for_all
+             (Run_authorities.find t.run_authorities run.id)
+             ~f:(fun binding ->
+               let scope = Run_authorities.scope binding in
+               Result.is_ok (Run_admission.Scope.authorize scope t.state)
+               && Result.is_ok (Run_admission.Scope.check_current scope)))
          |> Option.map ~f:Goal_operator_input_admission.observation
        else None)
   | Receipt query ->
@@ -50805,8 +50856,11 @@ let lifecycle_request_allowed : type a. a request -> bool = function
   | Update_organization _
   | Goal_request (Apply _)
   | Context_request
-      (Instruction_command _ | Recovery_note (Mutate _) | Enable_recovery_windows _ | Expire_recovery_window _)
-  | Context_request (Recovery_note_share (Establish_target _ | Create _ | Deliver _ | Revoke _))
+      ( Instruction_command _
+      | Recovery_note (Mutate _)
+      | Enable_recovery_windows _ | Expire_recovery_window _ )
+  | Context_request
+      (Recovery_note_share (Establish_target _ | Create _ | Deliver _ | Revoke _))
   | Context_request
       (Rollover
          ( Native_new_window _
@@ -58769,7 +58823,10 @@ let recovery_note_mutation_identity t ~access ~effect_kind route =
 
 let require_recovery_owner_writer t ~principal ~attachment_id =
   Writer_attachment.require_recovery_owner
-    t.state ~principal ~attachment_id ~now:t.services.now
+    t.state
+    ~principal
+    ~attachment_id
+    ~now:t.services.now
 ;;
 
 let enable_recovery_windows_internal t actor attachment_id authorize =
@@ -58808,8 +58865,8 @@ let enable_recovery_windows_internal t actor attachment_id authorize =
       else (
         match t.state.runtime_initialization with
         | Pending _
-          when Option.is_some t.initialization_scope || Option.is_some t.run_preparation ->
-          Error (error Conflict "seed initialization is already in progress")
+          when Option.is_some t.initialization_scope || Option.is_some t.run_preparation
+          -> Error (error Conflict "seed initialization is already in progress")
         | Ready | Pending _ -> Ok ())
     in
     let%bind () = check_basis () in
@@ -59235,27 +59292,35 @@ let prepare_recovery_note_delivery
   =
   let module P = Agent_protocol in
   let open Result.Let_syntax in
-  let unavailable () = Error (error Invalid_state "recovery note disclosure is unavailable") in
-  let%bind original = Result.of_option t.operation_agent_custody ~error:(error Invalid_state "recovery note has no live operation") in
+  let unavailable () =
+    Error (error Invalid_state "recovery note disclosure is unavailable")
+  in
+  let%bind original =
+    Result.of_option
+      t.operation_agent_custody
+      ~error:(error Invalid_state "recovery note has no live operation")
+  in
   let generation = invocation.context.generation in
   let observe () =
     if
       t.stopped
       || t.canonical_write_in_progress
       || Option.is_some t.lifecycle_fence
-      || not (Int.equal t.runtime_source_domain (Stdlib.Domain.self () :> int))
+      || (not (Int.equal t.runtime_source_domain (Stdlib.Domain.self () :> int)))
       || not (Option.exists t.operation_agent_custody ~f:(phys_equal original))
     then unavailable ()
     else (
       let%bind binding =
-        Result.of_option t.canonical_persistence
+        Result.of_option
+          t.canonical_persistence
           ~error:(error Invalid_state "durable recovery notes are unavailable")
       in
       let%bind operation = running_operation t original.operation_id in
       let%bind () =
         if
           Canonical_backend_binding_data.is_available binding
-          && Option.exists (Canonical_backend_binding_data.session_owner binding)
+          && Option.exists
+               (Canonical_backend_binding_data.session_owner binding)
                ~f:(P.Session_ref.equal source)
           && Int.equal operation.generation generation
           && Int.equal operation.generation t.state.identity.generation
@@ -59277,10 +59342,13 @@ let prepare_recovery_note_delivery
     let%bind _ = observe () in
     let%map plan = Recovery_note_query.prepare query catalog in
     { source
-    ; materialize = (fun () -> Result.bind (observe ()) ~f:(Recovery_note_query.render plan))
-    ; check_current = (fun () -> (match observe () with
-       | Ok catalog -> Recovery_note_query.current plan catalog
-       | Error _ -> false))
+    ; materialize =
+        (fun () -> Result.bind (observe ()) ~f:(Recovery_note_query.render plan))
+    ; check_current =
+        (fun () ->
+          match observe () with
+          | Ok catalog -> Recovery_note_query.current plan catalog
+          | Error _ -> false)
     }
   | (Model | Moderator | Script | Delegated_agent | External_adapter), _ -> unavailable ()
 ;;
@@ -59316,7 +59384,8 @@ let admit_recovery_rollover
           else Error (error Invalid_state "local context mode is disabled")
       in
       let%map _ =
-        Result.of_option (active_rollover_window t)
+        Result.of_option
+          (active_rollover_window t)
           ~error:(error Invalid_state "recovery window ledger is unavailable")
       in
       ()
@@ -59339,7 +59408,13 @@ let admit_recovery_rollover
       | Native _ | Operator _ | Automatic _ -> Ok None
     in
     let%bind intent =
-      R.Intent.create ?checkpoint ~id ~expected ~requester ~admitted_at:(t.services.now ()) ()
+      R.Intent.create
+        ?checkpoint
+        ~id
+        ~expected
+        ~requester
+        ~admitted_at:(t.services.now ())
+        ()
     in
     let check_before_commit () =
       let%bind () = check_policy () in
@@ -59350,7 +59425,8 @@ let admit_recovery_rollover
       else Error (error Permission_denied "rollover requester authority changed")
     in
     let%bind () =
-      persist_recovery_delta t
+      persist_recovery_delta
+        t
         ~rollover:true
         ~delta:(Recovery_rollover_changed (Admit intent))
         ~after_install:(fun () -> after_admit intent)
@@ -59369,12 +59445,14 @@ let context_native_execution t ~access ~effect_kind =
   let%bind execution =
     List.find t.invocation_executions ~f:(fun execution ->
       P.Invocation.equal execution.dispatched invocation)
-    |> Result.of_option ~error:(error Permission_denied "context invocation is not active")
+    |> Result.of_option
+         ~error:(error Permission_denied "context invocation is not active")
   in
   let%bind operation_id =
     match execution.owner with
     | Foreground operation_id when Atomic.get execution.authority_live -> Ok operation_id
-    | _ -> Error (error Permission_denied "context tools require a live foreground invocation")
+    | _ ->
+      Error (error Permission_denied "context tools require a live foreground invocation")
   in
   let%bind current = authorized_native_child_basis t (Inference_invocation execution) in
   let%map () = current.check_current () in
@@ -59452,7 +59530,11 @@ let record_context_checkpoint_internal t ~check expected notes =
   checkpoint
 ;;
 
-let record_authored_checkpoint t ~access (request : Recovery_authored_checkpoint.Request.t) =
+let record_authored_checkpoint
+      t
+      ~access
+      (request : Recovery_authored_checkpoint.Request.t)
+  =
   let module A = Recovery_authored_checkpoint in
   let module B = Recovery_checkpoint_cut in
   let module C = Recovery_rollover.Checkpoint in
@@ -59484,7 +59566,8 @@ let record_authored_checkpoint t ~access (request : Recovery_authored_checkpoint
        let applicable =
          match action with
          | Readback -> true
-         | Register notes -> List.equal Recovery_notes.Catalog.equal_selection notes (C.notes selected)
+         | Register notes ->
+           List.equal Recovery_notes.Catalog.equal_selection notes (C.notes selected)
        in
        let current =
          Option.bind prior.recovery_rollover ~f:R.checkpoint
@@ -59611,7 +59694,8 @@ let settle_context_rollover_internal
       when checkpoint_control && P.Id.Principal.equal request.principal principal.id ->
       Ok ()
     | Operator_checkpoint _ ->
-      Error (error Permission_denied "checkpoint rollover requires its original requester")
+      Error
+        (error Permission_denied "checkpoint rollover requires its original requester")
     | Native _ | Operator _ | Automatic _ -> Ok ()
   in
   match receipt.status with
@@ -59620,7 +59704,8 @@ let settle_context_rollover_internal
     when match receipt.intent.requester, capacity with
          | Automatic { cut; _ }, Some current ->
            not (Recovery_rollover_capacity.equal cut current)
-         | Automatic _, None | (Native _ | Operator _ | Operator_checkpoint _), Some _ -> true
+         | Automatic _, None | (Native _ | Operator _ | Operator_checkpoint _), Some _ ->
+           true
          | (Native _ | Operator _ | Operator_checkpoint _), None -> false ->
     Error (error Permission_denied "capacity rollover requires its original worker cut")
   | Pending ->
@@ -59683,7 +59768,10 @@ let settle_context_rollover_internal
                 let stored = Option.value_exn previous.recovery_rollover in
                 R.check_checkpoint
                   ?checkpoint_history
-                  ~validate_authored:(Recovery_checkpoint_cut.check_checkpoint ?checkpoint_history previous)
+                  ~validate_authored:
+                    (Recovery_checkpoint_cut.check_checkpoint
+                       ?checkpoint_history
+                       previous)
                   stored
                   checkpoint
                   ~expected
@@ -59797,7 +59885,8 @@ let settle_context_rollover_internal
          | Ok quality, _ -> commit quality
          | Error reason, (Operator { force = true; _ } | Automatic _) ->
            commit (Archive_only reason)
-         | Error _, (Operator _ | Operator_checkpoint _ | Native _) -> supersede Checkpoint_required))
+         | Error _, (Operator _ | Operator_checkpoint _ | Native _) ->
+           supersede Checkpoint_required))
 ;;
 
 let publish_operator_rollover
@@ -59808,19 +59897,21 @@ let publish_operator_rollover
       ~checkpoint_control
       ~attachment_id
       ~key
-      ~basis:(basis : Agent_protocol.Recovery_rollover_control.Basis.t)
+      ~(basis : Agent_protocol.Recovery_rollover_control.Basis.t)
   =
   let module R = Recovery_rollover in
   let open Result.Let_syntax in
   let check () =
     let%bind principal = rollover_operator t actor ~attachment_id ~authorize in
     let%bind () =
-      if checkpoint_control && not (Agent_protocol.Principal.has_scope principal View_session_transcript)
+      if
+        checkpoint_control
+        && not (Agent_protocol.Principal.has_scope principal View_session_transcript)
       then Error (error Permission_denied "checkpoint requires transcript authority")
       else Ok ()
     in
-    let%map () = Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check ->
-      check t.state)
+    let%map () =
+      Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check -> check t.state)
     in
     principal
   in
@@ -59832,7 +59923,9 @@ let publish_operator_rollover
   let requester =
     if checkpoint_control
     then R.Requester.Operator_checkpoint { principal = principal.id; key }
-    else R.Requester.Operator { principal = principal.id; key; force = Option.is_some authorize_force }
+    else
+      R.Requester.Operator
+        { principal = principal.id; key; force = Option.is_some authorize_force }
   in
   let%bind retained = R.previous t.state.recovery_rollover ~requester ~expected in
   let settle (receipt : R.Receipt.t) =
@@ -60137,7 +60230,8 @@ let claim_successor_hook t (handoff : Foreground_successor.Handoff.t) =
     let checkpoint () =
       match committed.checkpoint with
       | Archive_only _ -> Hook.Archive_only
-      | Checkpointed selection when view_transcript -> Recovery_rollover_hook_policy.checkpoint_offer (Some selection)
+      | Checkpointed selection when view_transcript ->
+        Recovery_rollover_hook_policy.checkpoint_offer (Some selection)
       | Checkpointed _ -> Hook.Checkpointed []
     in
     (match qualified_rollover_hook t, check_authority () with
@@ -61181,16 +61275,22 @@ let handle_recovery_rollover
   let open Result.Let_syntax in
   match request with
   | Native_remaining access ->
-    let%bind _, _, operation_id = context_native_execution t ~access ~effect_kind:Remaining in
+    let%bind _, _, operation_id =
+      context_native_execution t ~access ~effect_kind:Remaining
+    in
     let%map capacity = read_context_capacity t operation_id in
     Recovery_context_service.
-      { window = active_rollover_window t; revision = t.state.counters.revision; capacity }
+      { window = active_rollover_window t
+      ; revision = t.state.counters.revision
+      ; capacity
+      }
   | Native_new_window (access, window) ->
     let%bind _, execution, operation_id =
       context_native_execution t ~access ~effect_kind:New_window
     in
     let%bind preparation =
-      Result.of_option execution.context_rollover_basis
+      Result.of_option
+        execution.context_rollover_basis
         ~error:(error Conflict "rollover has no captured foreground window")
     in
     let scope = Configuration_capture.Native_window.scope preparation in
@@ -61208,7 +61308,9 @@ let handle_recovery_rollover
       in
       if phys_equal execution current
       then
-        Ok (R.Requester.Native { principal; operation; invocation = current.dispatched.context.id })
+        Ok
+          (R.Requester.Native
+             { principal; operation; invocation = current.dispatched.context.id })
       else Error (error Permission_denied "rollover invocation authority changed")
     in
     let check_basis () =
@@ -61225,9 +61327,11 @@ let handle_recovery_rollover
             ~target
         in
         if
-          Option.exists current
+          Option.exists
+            current
             ~f:(Configuration_capture.Native_window.same_preparation preparation)
-          && Option.exists (active_rollover_window t)
+          && Option.exists
+               (active_rollover_window t)
                ~f:(P.Recovery_window.Scope.equal scope)
           && Int64.equal t.state.counters.revision expected.revision
         then Ok ()
@@ -61250,7 +61354,8 @@ let handle_recovery_rollover
          phys_equal handoff.predecessor publication))
   | Successor_selection (handoff, decision) ->
     let hooks =
-      Option.bind (retained_rollover_receipt t handoff.owner) ~f:(fun receipt -> receipt.hooks)
+      Option.bind (retained_rollover_receipt t handoff.owner) ~f:(fun receipt ->
+        receipt.hooks)
     in
     select_successor_handoff
       t
@@ -61288,14 +61393,26 @@ let handle_recovery_rollover
     admit_recovery_rollover ~after_admit t ~check ~expected
   | Operator_publish (actor, authorize, authorize_force, request) ->
     publish_operator_rollover
-      t actor ~authorize ~authorize_force:(Option.some_if request.force authorize_force)
-      ~checkpoint_control:false ~attachment_id:request.attachment_id ~key:request.key
+      t
+      actor
+      ~authorize
+      ~authorize_force:(Option.some_if request.force authorize_force)
+      ~checkpoint_control:false
+      ~attachment_id:request.attachment_id
+      ~key:request.key
       ~basis:request.expected
   | Operator_publish_checkpoint (actor, authorize, request) ->
     publish_operator_rollover
-      t actor ~authorize ~authorize_force:None ~checkpoint_control:true
-      ~attachment_id:request.attachment_id ~key:request.key ~basis:request.expected
-  | Operator_settle (actor, attachment_id, authorize, authorize_force, id, expected, settlement) ->
+      t
+      actor
+      ~authorize
+      ~authorize_force:None
+      ~checkpoint_control:true
+      ~attachment_id:request.attachment_id
+      ~key:request.key
+      ~basis:request.expected
+  | Operator_settle
+      (actor, attachment_id, authorize, authorize_force, id, expected, settlement) ->
     let check () = rollover_operator t actor ~attachment_id ~authorize in
     let%map receipt =
       settle_context_rollover_internal t ~check ~authorize_force ~id expected settlement
@@ -61510,7 +61627,8 @@ let handle_recovery_note
          match checkpoint with
          | None -> Session_delta.Recovery_note_changed change
          | Some (checkpoint, _) ->
-           Recovery_rollover_changed (Record_checkpoint_with_note { checkpoint; note = change })
+           Recovery_rollover_changed
+             (Record_checkpoint_with_note { checkpoint; note = change })
        in
        let check_before_commit () =
          let%bind _ = check () in
@@ -61585,7 +61703,9 @@ let recovery_share_witness observe =
 let recovery_share_management ?(publication = false) t ~access ~check_owner =
   let open Result.Let_syntax in
   let%bind owner = recovery_share_owner t ~check_owner ~publication in
-  let%bind actor, attachment_id = Recovery_note_access.check_management access t.state ~owner in
+  let%bind actor, attachment_id =
+    Recovery_note_access.check_management access t.state ~owner
+  in
   let principal = (Operator_authorization.principal actor).id in
   let%map () =
     match t.state.spec.protocol with
@@ -61611,12 +61731,15 @@ let inspect_recovery_share t path =
     Option.value_map t.state.recovery_notes ~default:0L ~f:(fun catalog ->
       C.Catalog_revision.to_int64 (C.revision catalog))
   in
-  let share_revision = recovery_share_revision t |> Recovery_note_share.Revision.to_int64 in
+  let share_revision =
+    recovery_share_revision t |> Recovery_note_share.Revision.to_int64
+  in
   let%bind basis = Q.Basis.create ~catalog_revision ~share_revision in
   let note =
     Option.bind path ~f:(fun path ->
       Option.bind t.state.recovery_notes ~f:(fun catalog ->
-        List.find (C.list catalog) ~f:(fun metadata -> C.Note_path.equal metadata.path path)))
+        List.find (C.list catalog) ~f:(fun metadata ->
+          C.Note_path.equal metadata.path path)))
   in
   let%map selection =
     match note with
@@ -61643,7 +61766,15 @@ let recovery_share_new_ledger t ~owner =
   ledger, Session_delta.Recovery_note_share_changed change
 ;;
 
-let recovery_share_mutate ?(prepare = fun _ -> Ok ()) t ~access ~check_owner ~check_target ~check_fresh make_change =
+let recovery_share_mutate
+      ?(prepare = fun _ -> Ok ())
+      t
+      ~access
+      ~check_owner
+      ~check_target
+      ~check_fresh
+      make_change
+  =
   let module S = Recovery_note_share in
   let module Change = Recovery_note_share_change in
   let open Result.Let_syntax in
@@ -61771,7 +61902,13 @@ let handle_recovery_note_share
       ~check_target:target.check_current
       ~check_fresh
       (fun ~source ~principal ~now ->
-         Recovery_note_share_change.create ~source ~recipient:target.incarnation ~principal ~key ~now request)
+         Recovery_note_share_change.create
+           ~source
+           ~recipient:target.incarnation
+           ~principal
+           ~key
+           ~now
+           request)
   | Deliver (access, check_owner, Target target, key, request, prepare) ->
     let check_fresh () =
       if Agent_protocol.Timestamp.compare (t.services.now ()) request.expires_at < 0
@@ -61786,7 +61923,13 @@ let handle_recovery_note_share
       ~check_target:target.check_current
       ~check_fresh
       (fun ~source ~principal ~now ->
-         Recovery_note_share_change.deliver ~source ~recipient:target.incarnation ~principal ~key ~now request)
+         Recovery_note_share_change.deliver
+           ~source
+           ~recipient:target.incarnation
+           ~principal
+           ~key
+           ~now
+           request)
   | Revoke (access, check_owner, key, request) ->
     recovery_share_mutate
       t
@@ -61835,8 +61978,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       manage_moderator_follow_up t operation_id observer
     | Model_turn (Check_model_turn (operation_id, managed)) ->
       check_model_turn t operation_id ~managed
-    | Model_turn (Admit_ordinary_model_write (publication, managed, prepared, attempt))
-      -> admit_ordinary_model_write t publication ~managed prepared attempt
+    | Model_turn (Admit_ordinary_model_write (publication, managed, prepared, attempt)) ->
+      admit_ordinary_model_write t publication ~managed prepared attempt
     | Model_turn (Admit_moderator_turn operation_id) ->
       admit_moderator_turn t operation_id
     | Model_turn (Admit_notification_turn operation_id) ->
@@ -62195,7 +62338,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
     | Context_request (Soft_checkpoint request) -> Soft_checkpoint_host.handle t request
     | Context_request (Capacity (Publish (capture, observation))) ->
       mark_context_capacity t capture observation
-    | Context_request (Recovery_effective (capture, input, configuration, binding_is_current)) ->
+    | Context_request
+        (Recovery_effective (capture, input, configuration, binding_is_current)) ->
       capture_recovery_preparation t capture input ~configuration ~binding_is_current
     | Finish_configuration_capture (capture, success) ->
       finish_configuration_capture t capture success
@@ -62364,10 +62508,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
        | Some custody ->
          Result.map (Execution_custody.actor custody) ~f:(fun actor ->
            Some
-             (Operator_authorization.restrict
-                actor
-                ~is_current:(fun () ->
-                  Result.is_ok (check_moderator_effect_current t borrow invocation)))))
+             (Operator_authorization.restrict actor ~is_current:(fun () ->
+                Result.is_ok (check_moderator_effect_current t borrow invocation)))))
     | Begin_run_initialization (purpose, preparation, expected) ->
       let open Result.Let_syntax in
       let%bind () = check_run_preparation t preparation in
@@ -67277,16 +67419,18 @@ let inspect_context_rollover
     let settled =
       Result.is_ok (require_rollover_recovered t)
       && (not (Session_delta.awaiting_settled_foreground state))
-      && (not
-            (Option.exists state.recovery_rollover ~f:(fun ledger ->
-               Option.is_some (R.pending ledger))))
+      && not
+           (Option.exists state.recovery_rollover ~f:(fun ledger ->
+              Option.is_some (R.pending ledger)))
     in
     let writer =
       Option.exists request.attachment_id ~f:(fun attachment_id ->
-        Result.is_ok (rollover_operator t actor ~attachment_id ~authorize:authorize_writer))
+        Result.is_ok
+          (rollover_operator t actor ~attachment_id ~authorize:authorize_writer))
     in
     let ready =
-      settled && writer
+      settled
+      && writer
       && Option.exists request.attachment_id ~f:(fun attachment_id ->
         let check () =
           rollover_operator t actor ~attachment_id ~authorize:authorize_writer
@@ -67296,11 +67440,14 @@ let inspect_context_rollover
     let rollover = ready && Option.is_some capacity_basis in
     let force = rollover && Result.is_ok (authorize_force state) in
     let checkpoint =
-      if not checkpoint_control then None
+      if not checkpoint_control
+      then None
       else
         Some
-          (if not writer then Wire.Status.Writer_required
-           else if not ready then Settled_window_required
+          (if not writer
+           then Wire.Status.Writer_required
+           else if not ready
+           then Settled_window_required
            else if
              not
                (Recovery_rollover_checkpoint.within_member_bound
@@ -67314,7 +67461,8 @@ let inspect_context_rollover
       (Available { current; previous; capacity; receipt; actions = { rollover; force } })
   | _ ->
     Wire.Status.create
-      ?checkpoint:(Option.some_if checkpoint_control Wire.Status.Durable_checkpoint_unavailable)
+      ?checkpoint:
+        (Option.some_if checkpoint_control Wire.Status.Durable_checkpoint_unavailable)
       request.session
       Unavailable
 ;;
@@ -67327,12 +67475,26 @@ let publish_context_rollover t ~actor ~authorize ~authorize_force request =
 ;;
 
 let publish_context_checkpoint_rollover t ~actor ~authorize request =
-  call t (Context_request (Rollover (Operator_publish_checkpoint (actor, authorize, request))))
+  call
+    t
+    (Context_request (Rollover (Operator_publish_checkpoint (actor, authorize, request))))
 ;;
 
-let request_context_rollover t ~actor ~attachment_id ~authorize ?authorize_force ~key expected =
-  call t
-    (Context_request (Rollover (Operator_request (actor, attachment_id, authorize, authorize_force, key, expected))))
+let request_context_rollover
+      t
+      ~actor
+      ~attachment_id
+      ~authorize
+      ?authorize_force
+      ~key
+      expected
+  =
+  call
+    t
+    (Context_request
+       (Rollover
+          (Operator_request
+             (actor, attachment_id, authorize, authorize_force, key, expected))))
 ;;
 
 let settle_context_rollover
@@ -67369,7 +67531,9 @@ let record_context_checkpoint t ~actor ~attachment_id ~authorize expected ~notes
 ;;
 
 let expire_recovery_window t ~actor ~attachment_id ~authorize scope =
-  call t (Context_request (Expire_recovery_window (actor, attachment_id, authorize, scope)))
+  call
+    t
+    (Context_request (Expire_recovery_window (actor, attachment_id, authorize, scope)))
 ;;
 
 let enable_recovery_windows t ~actor ~attachment_id ~authorize =
@@ -67419,7 +67583,8 @@ module Recovery_note_shares = struct
   ;;
 
   let check_management_now t ~access ~check_owner =
-    recovery_share_management t ~access ~check_owner ~publication:true |> Result.map ~f:ignore
+    recovery_share_management t ~access ~check_owner ~publication:true
+    |> Result.map ~f:ignore
   ;;
 
   let establish_target t ~check_owner = request t (Establish_target check_owner)
@@ -67446,7 +67611,9 @@ module Recovery_note_shares = struct
   let incarnation = recovery_share_incarnation
 
   let issued t ~access ~check_owner =
-    let%bind.Result _ = recovery_share_management ~publication:true t ~access ~check_owner in
+    let%bind.Result _ =
+      recovery_share_management ~publication:true t ~access ~check_owner
+    in
     match t.state.recovery_note_shares with
     | None -> Ok []
     | Some ledger ->
@@ -67518,20 +67685,28 @@ module Recovery_note_shares = struct
       match checked with
       | Operator { attachment_id = Some id; _ }
         when List.exists t.state.attachments ~f:(fun attachment ->
-          P.Id.Attachment.equal id attachment.id) -> Ok incarnation
+               P.Id.Attachment.equal id attachment.id) -> Ok incarnation
       | Operator _ | Native _ -> unavailable ()
     in
     let%map witness = recovery_share_witness observe |> recovery_share_unavailable in
     Reader witness
   ;;
 
-  let select_indexed (state : Session_state.t) ~owner ~reader:(Reader reader) ~now reference =
+  let select_indexed
+        (state : Session_state.t)
+        ~owner
+        ~reader:(Reader reader)
+        ~now
+        reference
+    =
     let module S = Recovery_note_share in
     let module C = Recovery_notes.Catalog in
     let open Result.Let_syntax in
     let unavailable = S.unavailable in
     let%bind () = reader.check_current () in
-    let%bind ledger = Result.of_option state.recovery_note_shares ~error:(unavailable ()) in
+    let%bind ledger =
+      Result.of_option state.recovery_note_shares ~error:(unavailable ())
+    in
     let%bind catalog = Result.of_option state.recovery_notes ~error:(unavailable ()) in
     if not (Agent_protocol.Session_ref.equal (S.owner ledger) owner)
     then Error (unavailable ())
@@ -67546,10 +67721,11 @@ module Recovery_note_shares = struct
           ~now:(now ())
       in
       let%map content = C.read catalog selection |> recovery_share_unavailable in
-      Disclosure (fun () ->
-        let%bind () = reader.check_current () in
-        let%map () = check_time ~now:(now ()) in
-        content))
+      Disclosure
+        (fun () ->
+          let%bind () = reader.check_current () in
+          let%map () = check_time ~now:(now ()) in
+          content))
   ;;
 
   let reader_for_delivery t ~operation_id ~check_owner =

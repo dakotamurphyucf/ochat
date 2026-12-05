@@ -973,7 +973,8 @@ let delta_has_rollover_commit payload =
         (match D.Json.field change ~name:"value" with
          | Value value ->
            (match D.Json.field value ~name:"kind" with
-            | Value (`String ("record_checkpoint" | "record_checkpoint_with_note")) -> true
+            | Value (`String ("record_checkpoint" | "record_checkpoint_with_note")) ->
+              true
             | _ -> false)
          | Absent | Null -> false)
       | Value (`String "created") ->
@@ -1836,7 +1837,9 @@ let delta_has_checkpoint_rollover payload =
       | Some (`String "recovery_rollover_changed") ->
         is_checkpoint_rollover_intent change [ "value"; "intent" ]
       | Some (`String "recovery_rollover_committed") ->
-        (match field_path change [ "value"; "checkpoint"; "selection"; "recipe"; "kind" ] with
+        (match
+           field_path change [ "value"; "checkpoint"; "selection"; "recipe"; "kind" ]
+         with
          | Some (`String "canonical_only") -> true
          | _ -> false)
       | Some (`String "created") ->
@@ -1854,24 +1857,34 @@ let check_delta_without_checkpoint_rollover = check_delta
 
 let require_state document ~limits =
   let%bind.Result document = require_state_without_checkpoint_rollover document ~limits in
-  require document ~name:checkpoint_rollover_name ~limits
+  require
+    document
+    ~name:checkpoint_rollover_name
+    ~limits
     ~required:(state_has_checkpoint_rollover (D.Document.payload document))
 ;;
 
 let check_state document =
   let%bind.Result () = check_state_without_checkpoint_rollover document in
-  check document ~name:checkpoint_rollover_name
+  check
+    document
+    ~name:checkpoint_rollover_name
     ~required:(state_has_checkpoint_rollover (D.Document.payload document))
 ;;
 
 let require_delta document ~limits =
   let%bind.Result document = require_delta_without_checkpoint_rollover document ~limits in
-  require document ~name:checkpoint_rollover_name ~limits
+  require
+    document
+    ~name:checkpoint_rollover_name
+    ~limits
     ~required:(delta_has_checkpoint_rollover (D.Document.payload document))
 ;;
 
 let check_delta document =
   let%bind.Result () = check_delta_without_checkpoint_rollover document in
-  check document ~name:checkpoint_rollover_name
+  check
+    document
+    ~name:checkpoint_rollover_name
     ~required:(delta_has_checkpoint_rollover (D.Document.payload document))
 ;;

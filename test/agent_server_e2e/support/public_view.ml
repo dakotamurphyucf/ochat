@@ -18,8 +18,7 @@ let non_history = function
   | Session_attach _
   | Session_attach_observed _
   | Session_create _
-  | Private_provider_challenge _ ->
-    failwith "expected a response without inline history"
+  | Private_provider_challenge _ -> failwith "expected a response without inline history"
 ;;
 
 let shared_payload (event : Agent_protocol.Public.Durable.t) =

@@ -194,7 +194,8 @@ let request_without_history t command =
     | Session_create _
     | Session_attach _
     | Session_attach_observed _
-    | Private_provider_challenge _ -> Error (Agent_protocol.Error.invalid_request "expected non-history response"))
+    | Private_provider_challenge _ ->
+      Error (Agent_protocol.Error.invalid_request "expected non-history response"))
 ;;
 
 let initialize_request ~features ~max_inbound_event_bytes =

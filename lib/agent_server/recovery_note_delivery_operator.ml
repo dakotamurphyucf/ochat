@@ -7,7 +7,15 @@ module Delivery = Session_factory.Recovery_note_delivery
 
 let unavailable = S.unavailable
 
-let dispatch factory ~context ~actor ~registry ~server_id ~on_release (request : W.Request.t) =
+let dispatch
+      factory
+      ~context
+      ~actor
+      ~registry
+      ~server_id
+      ~on_release
+      (request : W.Request.t)
+  =
   let open Result.Let_syntax in
   let management =
     match request with
@@ -19,7 +27,8 @@ let dispatch factory ~context ~actor ~registry ~server_id ~on_release (request :
     then [ P.Scope.View_session_transcript; Manage_grants ]
     else [ View_session_transcript ]
   in
-  let%bind { Recovery_note_operator_selection.factory; entry; access; principal; current } =
+  let%bind { Recovery_note_operator_selection.factory; entry; access; principal; current }
+    =
     Recovery_note_operator_selection.admit
       factory
       ~context
