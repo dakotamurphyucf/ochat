@@ -90,6 +90,8 @@ let collect native edits =
   editors @ backups
 ;;
 
+let requires_review native ~edits = not (List.is_empty (collect native edits))
+
 let prepare store ~native ~edits ~current ~copies action =
   let open Result.Let_syntax in
   let drafts = collect native edits in

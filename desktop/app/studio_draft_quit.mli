@@ -16,6 +16,9 @@ type copy =
 
 type t
 
+(** Include a recovered edit which has been reverted to its saved backing. *)
+val requires_review : Documents.Draft_review.t -> edits:Studio_file_edit.t -> bool
+
 val prepare
   :  Checkpoint.t
   -> native:Documents.Draft_review.t
