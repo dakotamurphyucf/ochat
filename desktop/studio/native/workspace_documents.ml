@@ -281,15 +281,20 @@ let focus_view t window editor ~id ~request =
     let rec focus tab remaining =
       if remaining > 0 && still_requested ()
       then (
+        let retry () =
+          if remaining > 1 && still_requested ()
+          then (
+            Eio.Time.Mono.sleep t.clock 0.025;
+            focus tab (remaining - 1))
+        in
         match await_effect (Native.read (Tab.document tab)) with
         | Ok snapshot when still_requested () ->
           (match
              await_effect (Native.View.command editor ~if_attached:snapshot Focus)
            with
            | Ok () -> ()
-           | Error _ ->
-             Eio.Time.Mono.sleep t.clock 0.025;
-             focus tab (remaining - 1))
+           | Error _ -> retry ())
+        | Error Value.Error.Busy -> retry ()
         | Ok _ | Error _ -> ())
     in
     Option.iter (current t) ~f:(fun tab ->
