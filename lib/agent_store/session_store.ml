@@ -477,25 +477,27 @@ module Authoring_root_recovery = struct
 
   let create store ~sw =
     let path = Eio.Path.(Eio.Stdenv.fs store.env / Data_root.path store.root) in
-    let opened =
-      try Ok (Eio.Path.open_dir ~sw path) with
-      | Eio.Io _ -> Error unavailable
-    in
-    let open Result.Let_syntax in
-    let%bind directory = opened in
-    let retained = ref false in
-    Exn.protect
-      ~finally:(fun () -> if not !retained then Eio.Resource.close (fst directory))
-      ~f:(fun () ->
-        let%bind () = if matches store directory then Ok () else Error unavailable in
+    try
+      Eio.Path.with_open_dir path (fun probe ->
+        let open Result.Let_syntax in
+        let%bind () = if matches store probe then Ok () else Error unavailable in
         let%bind key =
-          Authoring_root_recovery_key.load_or_create (directory :> Eio.Fs.dir_ty Eio.Path.t)
+          Authoring_root_recovery_key.load_or_create (probe :> Eio.Fs.dir_ty Eio.Path.t)
         in
-        if matches store directory
-        then (
-          retained := true;
-          Ok { store; directory; key })
+        let%bind () = if matches store probe then Ok () else Error unavailable in
+        let original = Eio.Path.stat ~follow:true Eio.Path.(probe / ".") in
+        (* Native Eio directories are closed by their owning switch. Keep the
+           long-lived descriptor only after the scoped private-key probe. *)
+        let directory = Eio.Path.open_dir ~sw path in
+        let retained = Eio.Path.stat ~follow:true Eio.Path.(directory / ".") in
+        if
+          Int64.equal original.dev retained.dev
+          && Int64.equal original.ino retained.ino
+          && matches store directory
+        then Ok { store; directory; key }
         else Error unavailable)
+    with
+    | Eio.Io _ -> Error unavailable
   ;;
 
   let bind t ~credential ~configured_root ~directory =
