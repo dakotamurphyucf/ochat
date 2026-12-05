@@ -708,7 +708,7 @@ let settle_pending_clear t =
   | Some _ | None -> Effect.Ignore
 ;;
 
-let observe_draft t ~window ~editor event =
+let observe_draft t ~window event =
   let open Effect.Let_syntax in
   let%bind restore =
     Effect.of_thunk (fun () ->
@@ -748,14 +748,19 @@ let observe_draft t ~window ~editor event =
     match restore with
     | None -> Effect.Ignore
     | Some (snapshot, selection) ->
-      Effect.map
-        (Editor.replace_if_unchanged
-           editor
-           snapshot
-           ~selection:(Select selection)
-           ~undo:Reset
-           (Input.Snapshot.text snapshot))
-        ~f:ignore
+      (* A new native placement publishes its lease before the Bonsai
+         controller has incorporated that first snapshot. Capture the lease
+         directly and require the matching revision, just as the Studio name
+         field does for its first selection. *)
+      let replace =
+        Input.Command.Replace
+          { text = Input.Snapshot.text snapshot
+          ; selection = Select selection
+          ; undo = Reset
+          ; if_revision = Some (Input.Snapshot.revision snapshot)
+          }
+      in
+      Effect.map (App.Window.Expert.editor_command window snapshot replace) ~f:ignore
   in
   settle_pending_clear t
 ;;
