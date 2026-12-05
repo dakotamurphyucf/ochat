@@ -87,7 +87,7 @@ let with_admitted_root ?feature t ~actor ~connection ~root_id ~checkpoint f =
       | Some entry, Some admitted ->
         (match root_for entry root_id with
          | Ok current when phys_equal current admitted -> Ok response
-         | Ok _ | Error _ -> Error.Source_unavailable)
+         | Ok _ | Error _ -> Error Error.Source_unavailable)
       | Some _, None | None, _ -> Error Error.Source_unavailable)
     (fun entry ~checkpoint ->
        let open Result.Let_syntax in
