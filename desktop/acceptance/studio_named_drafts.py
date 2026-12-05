@@ -2,6 +2,7 @@
 """Exercise named Studio draft recovery in the installed app at 1280×800."""
 
 import argparse
+from base64 import b64decode
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from hashlib import sha256
@@ -32,6 +33,7 @@ SELECTED = "Qt"
 WORK_METHODS = (SEND, "developer.submit", publication.BEGIN, publication.CHUNK, publication.COMMIT)
 SAVED = publication.UTILITY_BYTES.decode("utf-8")
 DRAFT = SAVED + f"(* π and 🎛: {DRAFT_MARKER} {SELECTED} *)\n"
+SOURCE_REQUIRES_ORIGINAL = "Connect to the original Studio runtime to recover this draft."
 
 
 class Wire:
@@ -59,16 +61,27 @@ class Wire:
                "workRequest": admitted_work}
         if method == "protocol.initialize" and isinstance(result.get("principal"), dict):
             row.update(server=result["server_id"], principal=result["principal"]["id"])
-        elif method == ROOT_RECOVERY and result.get("binding"):
-            binding = result["binding"]
-            assert result["root"] == params["root"] and re.fullmatch(r"[0-9a-f]{64}", binding)
-            row.update(root=result["root"], bindingSha256=sha256(binding.encode("ascii")).hexdigest())
+        elif method == ROOT_RECOVERY:
+            row["root"] = params["root"]
+            if result:
+                assert result["root"] == row["root"], "Root recovery answered for another handle"
+                if (binding := result.get("binding")) is not None:
+                    assert re.fullmatch(r"[0-9a-f]{64}", binding), "Malformed root recovery binding"
+                    row["bindingSha256"] = sha256(binding.encode("ascii")).hexdigest()
         elif method == "authoring.context.open" and result.get("origin", {}).get("kind") == "host_project":
             origin = result["origin"]
-            row.update(context=result["id"], root=origin["root"], server=result["host"],
+            assert (params["kind"], params["root"], params["project_member"]) == (
+                "host_project", origin["root"], origin["project_member"]), "Project open changed its origin"
+            expected = {"context_id": result["id"], "host": result["host"],
+                        "generation": result["generation"], "basis_fingerprint": result["basis_fingerprint"]}
+            row.update(context=expected, root=origin["root"],
                        project=origin["project_member"])
         elif method == "authoring.source.read" and result:
             source = result["source"]
+            assert (result["context"], source["id"]) == (params["context"], params["source_id"]), (
+                "Source read changed the requested context or source")
+            contents = b64decode(result["contents_base64"], validate=True)
+            assert sha256(contents).hexdigest() == source["digest"], "Source digest does not match the reply bytes"
             row.update(context=result["context"], member=source["id"]["member"], digest=source["digest"])
         elif not (admitted_work or draft_in_request):
             return encoded
@@ -86,16 +99,20 @@ class Wire:
 
     def prove_member(self, after, server, *, original=None):
         events = self.since(after)
-        contexts = {row["context"]: row for row in events
+        contexts = {row["context"]["context_id"]: row for row in events
                     if row["method"] == "authoring.context.open" and "context" in row
-                    and row["server"] == server and row["project"] == publication.PROJECT}
-        matching_roots = {contexts[row["context"]]["root"] for row in events
-                          if row["method"] == "authoring.source.read"
-                          and row.get("context") in contexts
-                          and row["digest"] == sha256(publication.UTILITY_BYTES).hexdigest()
-                          and row["member"] == "src/util.chatml"}
+                    and row["context"]["host"] == server and row["project"] == publication.PROJECT}
+        matching_roots = set()
+        for row in events:
+            if row["method"] != "authoring.source.read" or "context" not in row:
+                continue
+            context = contexts.get(row["context"]["context_id"])
+            if (context and row["context"] == context["context"]
+                    and row["member"] == "src/util.chatml"
+                    and row["digest"] == sha256(publication.UTILITY_BYTES).hexdigest()):
+                matching_roots.add(context["root"])
         bindings = [row for row in events if row["method"] == ROOT_RECOVERY
-                    and row.get("root") in matching_roots]
+                    and row["root"] in matching_roots and "bindingSha256" in row]
         assert bindings, "No verified original Project member and recovery binding on the wire"
         observed = bindings[-1]
         if original is not None:
@@ -124,11 +141,11 @@ def open_copy(mac, child, copy):
     session.choose(mac, child, copy, label="Choose folder", accept="Choose folder")
 
 
-def open_saved_member(mac, child):
+def open_saved_member(mac, child, *, status="Opened source"):
     for directory in ("packages", "packages/utility", "packages/utility/src"):
         library.press(mac, child, f"Browse folder {directory}")
     library.press(mac, child, f"Open {publication.UTILITY}")
-    editor(mac, child, SAVED, "Opened source")
+    editor(mac, child, SAVED, status)
     assert not find(mac, "Unsaved draft", "AXStaticText")
 
 
@@ -300,7 +317,7 @@ def drive(binary, path, candidate, scripts):
                         wait(lambda: session.transcript_contains(mac, "Connect to the original Studio runtime"),
                              "the wrong account cannot admit this retained copy", child)
                         assert not session.transcript_contains(mac, DRAFT_MARKER)
-                        open_saved_member(mac, child)
+                        open_saved_member(mac, child, status=SOURCE_REQUIRES_ORIGINAL)
                         capture("wrong-account-saved-only", mac)
                         quit_app(mac, child)
                         unchanged()
@@ -357,7 +374,8 @@ def main():
         parser.error("--output is required for native qualification")
     candidate = Candidate.read(args.package, args.gpuio_prefix, args.embedded_cli, args.runtime_fixture)
     scripts = args.gpuio_scripts.resolve(strict=True)
-    for module in ("test_agent_chat.py", "test_canvas.py", "test_macos_text_selection.py"):
+    for module in ("test_agent_chat.py", "test_canvas.py", "test_gallery.py",
+                   "test_gallery_desktop_macos.py", "test_macos_text_selection.py"):
         if not (scripts / module).is_file():
             raise ValueError(f"The GPUIO scripts directory lacks {module}")
     if args.verify:
