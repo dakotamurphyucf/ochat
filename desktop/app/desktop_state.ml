@@ -593,6 +593,7 @@ let show_rollup ?restore t view =
 let show_library t =
   match t.rollup_view with
   | Some (Catalog | Attention) -> show_rollup t Catalog
+  | None when Option.is_none (Library_browser.authority t.library) -> show_rollup t Catalog
   | None -> show_single_library t
 ;;
 
