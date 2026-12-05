@@ -61,6 +61,9 @@ type local =
   ; placement : Repl_placement.t
   ; has_tab : bool
   ; has_draft : bool
+    (* The native composer keeps its draft and history after its first use,
+     including when a temporary authority fence hides the instance. *)
+  ; retain_composer : bool
   ; draft_generation : int
   ; working : bool
   ; notice : string option
@@ -123,6 +126,12 @@ let snapshot access offline =
 let refresh owner =
   let service, snapshot = snapshot owner.access owner.offline in
   update owner ~f:(fun local ->
+    let local =
+      { local with
+        retain_composer =
+          local.retain_composer || Option.is_some (Service.Snapshot.instance snapshot)
+      }
+    in
     match
       Service.Snapshot.withheld local.snapshot, Service.Snapshot.withheld snapshot
     with
@@ -551,7 +560,7 @@ let on_editor owner ~generation = function
               None_open
             | assistance -> assistance
           in
-          { local with has_draft; assistance })
+          { local with has_draft; retain_composer = true; assistance })
         else local))
   | Submitted _ | Search_changed _ -> Effect.Ignore
 ;;
@@ -570,6 +579,7 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
           ; placement = Hidden
           ; has_tab = false
           ; has_draft = false
+          ; retain_composer = Option.is_some (Service.Snapshot.instance initial_snapshot)
           ; draft_generation = 0
           ; working = false
           ; notice = None
@@ -710,6 +720,7 @@ let discard_retired_draft t =
     update owner ~f:(fun local ->
       { local with
         has_draft = false
+      ; retain_composer = false
       ; assistance = None_open
       ; notice = None
       ; draft_generation = Int.succ local.draft_generation
@@ -856,11 +867,14 @@ let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources 
     ~viewport:(if retained then t.local.viewport else None)
     ~has_reading_anchor:(retained && Option.is_some t.local.reading_anchor)
     ~scroll:(if retained then t.local.scroll else None)
-    ~input:(fun style ->
-      let generation = t.local.draft_generation in
-      Input.view ~style ~on_event:(on_editor t.owner ~generation) t.input
-      |> fun input ->
-      View.with_key input (Key.of_string_exn (sprintf "repl-draft-%d" generation)))
+    ~input:
+      (Option.some_if
+         (t.local.retain_composer || Option.is_some (Service.Snapshot.instance snapshot))
+         (fun style ->
+            let generation = t.local.draft_generation in
+            Input.view ~style ~on_event:(on_editor t.owner ~generation) t.input
+            |> fun input ->
+            View.with_key input (Key.of_string_exn (sprintf "repl-draft-%d" generation))))
     ~on_action:(dispatch t)
     ~trace
 ;;

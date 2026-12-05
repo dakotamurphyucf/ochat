@@ -30,7 +30,7 @@ type trace_target =
   | Task of Transcript.Task.t
 
 (** A single keyed REPL console. The view owner keeps it under the same parent
-    in every placement and supplies exactly one controller-backed input. *)
+    in every placement and supplies the retained input once a REPL has one. *)
 val render
   :  placement:Repl_placement.t
   -> focus_header:int option
@@ -51,7 +51,7 @@ val render
   -> viewport:Gpuio.Virtual_list.Viewport.t option
   -> has_reading_anchor:bool
   -> scroll:Gpuio.Virtual_list.Scroll_request.t option
-  -> input:(Gpuio.Style.t -> 'action Gpuio.View.t)
+  -> input:(Gpuio.Style.t -> 'action Gpuio.View.t) option
   -> on_action:(action -> 'action)
   -> trace:(trace_target -> (unit -> 'action) option)
   -> 'action Gpuio.View.t

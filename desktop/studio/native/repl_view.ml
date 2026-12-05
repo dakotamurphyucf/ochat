@@ -639,29 +639,30 @@ let render
     |> fun style -> Style.with_state_exn style Focused [ Border_color repl ]
   in
   let composer =
-    View.row
-      ~key:(key "studio-repl-form")
-      ~style:
-        (style
-           ((if has_instance then [] else [ Display Hidden ])
-            @ [ Gap (px 8.)
-              ; Align_items Center
-              ; Min_width (px 0.)
-              ; Border_top_width 1.
-              ; Border_color line
-              ; Padding_top (px 7.)
-              ; Shrink 0.
-              ]))
-      [ Theme.text ~size:22. ~tone:Success "❯"
-      ; input input_style
-      ; button
-          ~primary:true
-          ~height:(if expanded then 43. else 36.)
-          ~enabled:(enabled && has_draft)
-          ~name:"Submit"
-          (if compact then "Submit" else "Submit ↵")
-          (fun () -> on_action Submit)
-      ]
+    Option.map input ~f:(fun input ->
+      View.row
+        ~key:(key "studio-repl-form")
+        ~style:
+          (style
+             ((if has_instance then [] else [ Display Hidden ])
+              @ [ Gap (px 8.)
+                ; Align_items Center
+                ; Min_width (px 0.)
+                ; Border_top_width 1.
+                ; Border_color line
+                ; Padding_top (px 7.)
+                ; Shrink 0.
+                ]))
+        [ Theme.text ~size:22. ~tone:Success "❯"
+        ; input input_style
+        ; button
+            ~primary:true
+            ~height:(if expanded then 43. else 36.)
+            ~enabled:(enabled && has_draft)
+            ~name:"Submit"
+            (if compact then "Submit" else "Submit ↵")
+            (fun () -> on_action Submit)
+        ])
   in
   let continuation =
     Option.to_list
@@ -857,6 +858,6 @@ let render
                            else 10.))
                    ; Gap (px 5.)
                    ]))
-           (chrome @ [ body ] @ below_transcript @ [ composer ])
+           (chrome @ [ body ] @ below_transcript @ Option.to_list composer)
        ])
 ;;
