@@ -96,8 +96,19 @@ without changing their execution workspace. The row's **Manage session** panel
 offers **Export text** and archive or restore actions where permitted.
 
 Reopening a window while OChat is still running returns to the last view.
-**Quit** discards unsent conversation drafts and unsaved Studio edits. Use
-**Save** in Studio to write changes to your working copy before you quit.
+When you quit with an unsent message or unsaved Studio edits, choose what
+should happen to your drafts:
+
+- **Keep drafts and quit** saves eligible drafts privately on this Mac. Use
+  this when you want to finish a message or file edit after restarting OChat.
+- **Discard drafts and quit** removes the drafts in the review, including
+  their previously kept copies.
+- **Keep OChat open** returns to your work. In Studio, choose **Save** when
+  you want to write your edits to the working copy itself.
+
+To recover a kept message, reopen the original conversation. For a named
+runtime, reconnect with access to the same account and session. The draft
+returns to the composer for you to review and send.
 
 After Quit, OChat can reopen **Sessions**, **Runtime hosts** or the **Agent Studio**
 shell. An eligible last conversation on **This Mac** opens recent saved
