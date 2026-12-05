@@ -747,6 +747,7 @@ module Query : sig
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
     | Check_configured_exports
@@ -975,6 +976,7 @@ module Query : sig
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
     | Type_result of Display.t selected
+    | No_exact_authored_point
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found
@@ -2397,6 +2399,9 @@ module Features : sig
       are selected separately only after their handlers are installed. *)
   val core : string
 
+  (** Separately negotiated corroboration of a currently admitted host root. *)
+  val root_recovery : string
+
   (** Separately negotiated immutable upload access. An upload-only principal
       need not select [core] or open a source context. *)
   val bundle : string
@@ -2406,6 +2411,7 @@ module Features : sig
   val semantic : string
 
   val binding_navigation : string
+  val authored_type_at : string
   val configured_exports : string
 
   (** Optional checked member repairs on Analyze responses. Also requires
@@ -2433,6 +2439,7 @@ module Method : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery
     | Host_list
     | Host_read
     | Context_open
@@ -3150,6 +3157,31 @@ module Source_read : sig
     val of_json : Jsonaf.t -> (t, Error.t) Result.t
   end
 
+  (** Available only when both [core] and [root_recovery] were selected. The
+      fresh connection root is the sole selector. The opaque binding can only
+      corroborate continuity; the server never accepts it as authorization. *)
+  module Root_recovery : sig
+    module Request : sig
+      type t = private { root : Id.Authoring_root.t } [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+
+    module Response : sig
+      type t = private
+        { root : Id.Authoring_root.t
+        ; binding : Chatml_source.Digest.t option
+        }
+      [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> binding:Chatml_source.Digest.t option -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+  end
+
   module Host_list_request : sig
     type t = private
       { root : Id.Authoring_root.t
@@ -3302,6 +3334,7 @@ module Request : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Request.t
     | Host_list of Authoring_context.Source_read.Host_list_request.t
     | Host_read of Authoring_context.Source_read.Host_read_request.t
     | Context_open of Authoring_context.Context.Open_request.t
@@ -3334,6 +3367,7 @@ module Response : sig
   type t =
     | Capabilities of Authoring_common.Capabilities.t
     | Roots of Authoring_context.Source_read.Roots_result.t
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Response.t
     | Host_list of Authoring_context.Source_read.Host_list_result.t
     | Host_read of Authoring_context.Source_read.Host_read_result.t
     | Context_open of Authoring_context.Context.t

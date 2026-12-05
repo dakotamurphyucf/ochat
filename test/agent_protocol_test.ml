@@ -857,6 +857,7 @@ let architecture_methods =
   ; "ingress.submit"
   ; "authoring.capabilities"
   ; "authoring.roots"
+  ; "authoring.root.recovery"
   ; "authoring.host.list"
   ; "authoring.host.read"
   ; "authoring.context.open"
@@ -881,18 +882,27 @@ let architecture_methods =
 ;;
 
 let%expect_test "every architecture method has request and result dispatch" =
-  let normalize = List.sort ~compare:String.compare in
-  let expected = normalize architecture_methods in
-  print_s
-    [%sexp
-      { method_count = (List.length expected : int)
-      ; requests =
-          (List.equal String.equal expected (normalize Command.supported_methods) : bool)
-      ; results =
-          (List.equal String.equal expected (normalize Method_result.supported_methods)
-           : bool)
-      }];
-  [%expect {| ((method_count 147) (requests true) (results true)) |}]
+  assert (not (List.contains_dup architecture_methods ~compare:String.compare));
+  let expected = String.Set.of_list architecture_methods in
+  let check dispatch methods =
+    let actual = String.Set.of_list methods in
+    let missing = Set.diff expected actual in
+    let extra = Set.diff actual expected in
+    let duplicate = List.find_a_dup methods ~compare:String.compare in
+    if not (Set.is_empty missing && Set.is_empty extra && Option.is_none duplicate)
+    then
+      print_s
+        [%sexp
+          { dispatch : string
+          ; missing : String.Set.t
+          ; extra : String.Set.t
+          ; duplicate : string option
+          }]
+  in
+  check "requests" Command.supported_methods;
+  check "results" Method_result.supported_methods;
+  print_s [%sexp { method_count = (Set.length expected : int) }];
+  [%expect {| ((method_count 148)) |}]
 ;;
 
 let%test_unit "fresh Run requires explicit authored input and binds reserved child evidence" =

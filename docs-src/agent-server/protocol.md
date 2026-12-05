@@ -233,6 +233,7 @@ recipient.
 | `ingress.submit` | `Ingress.Submit_request` | `ingress.submit` | Protocol 1.1; exact producer-bound registration; durable data acceptance acknowledgement. |
 | `authoring.capabilities` | Empty object | `authoring.core.v1` or `authoring.bundle.v1` selected | Typed selected-method/encoding/limit reply. |
 | `authoring.roots` | Empty object | `authoring.core.v1` plus installed native source policy | Typed authorized host-root catalog. |
+| `authoring.root.recovery` | `Authoring.Source_read.Root_recovery.Request` | `authoring.core.v1` and `authoring.root_recovery.v1` selected, with current access to the root | Echoes the connection-local root ID and returns an optional opaque continuity binding. |
 | `authoring.host.list` | `Authoring.Source_read.Host_list_request` | `authoring.core.v1` plus installed native source policy | Fresh authorized host member listing, not a context-pinned read. |
 | `authoring.host.read` | `Authoring.Source_read.Host_read_request` | `authoring.core.v1` plus installed native source policy | Fresh exact host read with source digest. |
 | `authoring.context.open` | `Authoring.Context.Open_request` | `authoring.core.v1` selected | Project or standalone document capture. |
@@ -263,6 +264,17 @@ Entry request and a host ChatMD script's Library request are distinct configured
 selections. Analysis may return typed Unavailable when the selected source or
 environment is absent. Configure the actor's exact principal ID and
 authentication kind; feature negotiation does not grant source access.
+
+For draft recovery, obtain a root ID from `authoring.roots` on the current
+authenticated connection. If both required features in the method table were
+selected, send that ID as `root`. The reply echoes `root` and may include
+`binding`, a 64-character hexadecimal string. Compare bindings only for the
+same authenticated host and credential after re-admitting the root. A missing
+binding leaves continuity unverified. An unchanged binding corroborates the
+root across reconnect or daemon restart. This read leaves source and session
+state untouched. Fresh authorization still applies to each member read, and
+the server never accepts the binding as a grant.
+
 `server.authoring_upload_access` separately admits parentless durable bundle
 publication and rebind for exact authenticated principals. Clients select
 `authoring.bundle.v1`. An upload-only daemon does not advertise core or native
