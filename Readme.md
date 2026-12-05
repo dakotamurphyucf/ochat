@@ -22,6 +22,10 @@ file in the repository you want to work on. No server setup is needed.
 You can also run agents headlessly from scripts or host them as a background
 service when the workflow calls for it.
 
+[OChat Desktop](docs-src/guide/desktop.md) is an opt-in development beta for
+Apple Silicon Macs. Manage conversations in **Sessions** and edit and test agent
+definitions in **Agent Studio**.
+
 Ochat is written in OCaml, but you do not need to write OCaml to create and use
 agents. Your project can use any language.
 
@@ -567,6 +571,7 @@ Each topic index introduces the ideas and points you to examples and references.
 | [Examples and walkthroughs](docs-src/examples/README.md) | Try a local agent, explore workflows, or follow a complete server tutorial. |
 | [Tools and integrations](docs-src/tools/README.md) | Choose from the [built-in tool catalog](docs-src/overview/tools.md#built-in-catalog-code-correct), call specialist agents, or connect MCP tools. |
 | [Using the TUI](docs-src/guide/chat_tui.md) | Edit messages, inspect tool calls, handle approvals, and navigate the terminal interface. |
+| [Build OChat Desktop](desktop/README.md#build-and-open) | Set up the native dependencies and open the app. |
 | [ChatML workflows](docs-src/chatml/README.md) | Add scripted decisions, coordinate work, and respond to events. |
 | [Shell access and permissions](docs-src/shell/README.md) | Give an agent deliberate command access with appropriate limits and approvals. |
 | [Agent server and transports](docs-src/agent-server/README.md) | Run background agents, connect the TUI to a daemon, or integrate Unix, stdio, and HTTP clients. |
