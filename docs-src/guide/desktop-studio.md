@@ -138,8 +138,14 @@ with **Your draft** and **On disk**. Choose **Keep editing** to retain the draft
 or **Back up and reload** to open the disk version and keep a backup. Use
 **Restore backed-up draft** to return that text to the editor. When closing an
 unsaved tab, **Keep draft and close** lets you reopen the draft from Explorer
-until you quit OChat. **Discard draft…** asks for confirmation before dropping
-the unsaved changes.
+while OChat is running. **Discard draft…** asks for confirmation before
+dropping the unsaved changes.
+
+To carry an unsaved edit across an app restart, choose **Keep drafts and
+quit** when quitting OChat. Reopen the original working copy. For a named
+runtime, reconnect under the same account so Studio can check current access
+to that working copy. Kept edits stay on this Mac. Choose **Save** in Studio
+when you want to write the file.
 
 ## Choose the revision to test
 
