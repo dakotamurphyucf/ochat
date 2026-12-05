@@ -84,6 +84,54 @@ module Source_read = struct
     ;;
   end
 
+  module Root_recovery = struct
+    module Digest = Chatml_source.Digest
+
+    module Request = struct
+      type t = { root : Id.Authoring_root.t } [@@deriving sexp_of]
+
+      let create ~root = { root }
+      let to_json t = obj [ "root", Id.Authoring_root.to_json t.root ]
+
+      let of_json json =
+        let* fields = C.fields ~allowed:[ "root" ] json in
+        let* root = C.required_as fields "root" Id.Authoring_root.of_json in
+        Ok (create ~root)
+      ;;
+    end
+
+    module Response = struct
+      type t =
+        { root : Id.Authoring_root.t
+        ; binding : Digest.t option
+        }
+      [@@deriving sexp_of]
+
+      let create ~root ~binding = { root; binding }
+
+      let to_json t =
+        obj
+          ([ "root", Id.Authoring_root.to_json t.root ]
+           @ Option.value_map t.binding ~default:[] ~f:(fun binding ->
+             [ "binding", str (Digest.to_hex binding) ]))
+      ;;
+
+      let binding_json json =
+        let* hex = C.string ~max_bytes:64 json in
+        Digest.of_hex hex
+        |> Result.map_error ~f:(fun _ ->
+          Protocol_error.invalid_request "invalid root recovery binding")
+      ;;
+
+      let of_json json =
+        let* fields = C.fields ~allowed:[ "root"; "binding" ] json in
+        let* root = C.required_as fields "root" Id.Authoring_root.of_json in
+        let* binding = C.optional_as fields "binding" binding_json in
+        Ok (create ~root ~binding)
+      ;;
+    end
+  end
+
   module Host_list_request = struct
     type t =
       { root : Id.Authoring_root.t

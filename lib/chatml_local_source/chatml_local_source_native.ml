@@ -136,6 +136,11 @@ module Directory_identity = struct
   [@@deriving equal, compare, sexp_of]
 end
 
+external recovery_identity
+  :  Descriptor.t
+  -> string option
+  = "ochat_local_source_recovery_identity"
+
 external observe_directory
   :  Descriptor.t
   -> (Directory_identity.t, Code.t) Result.t

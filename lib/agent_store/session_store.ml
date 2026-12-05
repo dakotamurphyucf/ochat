@@ -451,6 +451,41 @@ let current_metadata_schema_version = 1
 let data_root t = t.root
 let server_id t = t.server_id
 
+module Authoring_root_recovery = struct
+  type store = t
+
+  type t =
+    { store : store
+    ; key : Authoring_root_recovery_key.t
+    }
+
+  let is_current store = (not store.closed) && Lock.is_live store.daemon_lock
+
+  let create store =
+    if not (is_current store)
+    then Error (Store_error.Corrupt "authoring root recovery requires a live Store")
+    else
+      let open Result.Let_syntax in
+      let%bind key =
+        Authoring_root_recovery_key.load_or_create ~env:store.env ~root:store.root
+      in
+      if is_current store
+      then Ok { store; key }
+      else Error (Store_error.Corrupt "authoring root recovery Store closed")
+  ;;
+
+  let bind t ~credential ~configured_root ~directory =
+    Option.some_if
+      (is_current t.store)
+      (Authoring_root_recovery_key.bind
+         t.key
+         ~server_id:(server_id t.store)
+         ~credential
+         ~configured_root
+         ~directory)
+  ;;
+end
+
 let protected_approval_identity
       t
       ~session_id

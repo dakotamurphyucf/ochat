@@ -10,6 +10,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include "descriptor_birth.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -155,6 +158,31 @@ CAMLprim value ochat_local_source_observe_directory(value owner) {
     Store_field(identity, 0, device); Store_field(identity, 1, inode);
     result = caml_alloc(1, 0); Store_field(result, 0, identity);
   }
+  CAMLreturn(result);
+}
+
+/* Comparison across daemon processes requires evidence that distinguishes
+   inode reuse. Birth time is read from the exact borrowed descriptor. */
+CAMLprim value ochat_local_source_recovery_identity(value owner) {
+  CAMLparam1(owner);
+  CAMLlocal2(result, identity);
+  int fd = Descriptor(owner)->fd, length = 0;
+  char encoded[128];
+  struct stat metadata;
+  int64_t seconds = 0, nanoseconds = 0;
+  caml_enter_blocking_section();
+  if (fd >= 0 && fstat(fd, &metadata) == 0 && S_ISDIR(metadata.st_mode) &&
+      metadata.st_nlink > 0 &&
+      ochat_descriptor_birth(fd, &metadata, &seconds, &nanoseconds)) {
+    length = snprintf(encoded, sizeof(encoded), "%ju:%ju:%" PRId64 ":%" PRId64,
+                      (uintmax_t)metadata.st_dev, (uintmax_t)metadata.st_ino,
+                      seconds, nanoseconds);
+  }
+  caml_leave_blocking_section();
+  if (length <= 0 || (size_t)length >= sizeof(encoded)) CAMLreturn(Val_none);
+  identity = caml_alloc_initialized_string((size_t)length, encoded);
+  result = caml_alloc(1, 0);
+  Store_field(result, 0, identity);
   CAMLreturn(result);
 }
 

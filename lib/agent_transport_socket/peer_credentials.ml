@@ -41,21 +41,28 @@ let attributes credentials =
     [ "unix.pid", Int.to_string pid ])
 ;;
 
-let authenticate_same_user ~scopes flow =
+let with_same_user ~scopes flow ~f =
   let open Result.Let_syntax in
   let%bind credentials = of_flow flow in
   if credentials.uid <> effective_uid ()
   then Error (authentication_error "Unix peer UID is not authorized")
   else (
     let%bind id = principal_id credentials.uid in
-    Agent_protocol.Principal.create
-      ~id
-      ~authentication_kind:"unix.peer"
-      ~scopes
-      ~attributes:(attributes credentials))
+    let%map principal =
+      Agent_protocol.Principal.create
+        ~id
+        ~authentication_kind:"unix.peer"
+        ~scopes
+        ~attributes:(attributes credentials)
+    in
+    f principal credentials)
+;;
+
+let authenticate_same_user ~scopes flow =
+  with_same_user ~scopes flow ~f:(fun principal _ -> principal)
 ;;
 
 let authenticate_same_user_actor ~scopes flow =
-  authenticate_same_user ~scopes flow
-  |> Result.map ~f:Operator_authorization.trusted_local
+  with_same_user ~scopes flow ~f:(fun principal credentials ->
+    Operator_authorization.unix_peer ~principal ~uid:credentials.uid ~gid:credentials.gid)
 ;;

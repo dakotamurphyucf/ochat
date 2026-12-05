@@ -29,6 +29,31 @@ module Source_read : sig
     val of_json : Jsonaf.t -> (t, Error.t) Result.t
   end
 
+  (** Available only when both [core] and [root_recovery] were selected. The
+      fresh connection root is the sole selector. The opaque binding can only
+      corroborate continuity; the server never accepts it as authorization. *)
+  module Root_recovery : sig
+    module Request : sig
+      type t = private { root : Id.Authoring_root.t } [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+
+    module Response : sig
+      type t = private
+        { root : Id.Authoring_root.t
+        ; binding : Chatml_source.Digest.t option
+        }
+      [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> binding:Chatml_source.Digest.t option -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+  end
+
   module Host_list_request : sig
     type t = private
       { root : Id.Authoring_root.t

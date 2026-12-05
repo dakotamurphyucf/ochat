@@ -978,6 +978,15 @@ val with_current
     by the final installer from ALL actual installed handlers, including a
     bundle-only host; this owner does not advertise its own subset as the whole
     service. *)
+val handle_root_recovery
+  :  t
+  -> fs:Eio.Fs.dir_ty Eio.Path.t
+  -> issuer:Agent_store.Session_store.Authoring_root_recovery.t
+  -> actor:Operator_authorization.t
+  -> connection:Connection_context.t
+  -> P.Authoring.Source_read.Root_recovery.Request.t
+  -> (W.Response.t, Error.t) result
+
 val handle_core
   :  t
   -> actor:Operator_authorization.t

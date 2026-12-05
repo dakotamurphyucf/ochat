@@ -67,6 +67,64 @@ let handle_roots t ~actor ~connection ~checkpoint =
        response)
 ;;
 
+let with_admitted_root ?feature t ~actor ~connection ~root_id ~checkpoint f =
+  let admitted_root = ref None in
+  with_request
+    ?feature
+    t
+    ~actor
+    ~connection
+    ~checkpoint
+    ~final_check:(fun () ->
+      match t.sources, !admitted_root with
+      | Some sources, Some root ->
+        Sources.check_root_current sources ~actor root
+        |> Result.map_error ~f:source_host_error
+      | None, _ -> Error Error.Uninstalled
+      | Some _, None -> Error Error.Source_unavailable)
+    ~commit:(fun response ->
+      match find_connection t connection, !admitted_root with
+      | Some entry, Some admitted ->
+        (match root_for entry root_id with
+         | Ok current when phys_equal current admitted -> Ok response
+         | Ok _ | Error _ -> Error.Source_unavailable)
+      | Some _, None | None, _ -> Error Error.Source_unavailable)
+    (fun entry ~checkpoint ->
+       let open Result.Let_syntax in
+       let%bind sources = t.sources |> Result.of_option ~error:Error.Uninstalled in
+       let%bind root = with_gate t (fun () -> root_for entry root_id) in
+       let%map response = f sources root ~checkpoint in
+       admitted_root := Some root;
+       response)
+;;
+
+let handle_root_recovery
+      t
+      ~fs
+      ~issuer
+      ~actor
+      ~connection
+      (request : P.Authoring.Source_read.Root_recovery.Request.t)
+  =
+  with_admitted_root
+    ~feature:Selected_feature.Root_recovery
+    t
+    ~actor
+    ~connection
+    ~root_id:request.root
+    ~checkpoint:Eio.Fiber.yield
+    (fun sources root ~checkpoint ->
+       let open Result.Let_syntax in
+       let%bind binding =
+         Sources.root_recovery_binding sources ~fs ~issuer ~actor ~root ~checkpoint
+         |> Result.map_error ~f:source_host_error
+       in
+       let response =
+         P.Authoring.Source_read.Root_recovery.Response.create ~root:request.root ~binding
+       in
+       checked_response t (W.Response.Root_recovery response))
+;;
+
 let handle_host_list
       t
       ~actor
@@ -74,30 +132,14 @@ let handle_host_list
       (request : P.Authoring.Source_read.Host_list_request.t)
       ~checkpoint
   =
-  let admitted_root = ref None in
-  with_request
+  with_admitted_root
     t
     ~actor
     ~connection
+    ~root_id:request.root
     ~checkpoint
-    ~final_check:(fun () ->
-      match t.sources, !admitted_root with
-      | Some source_host, Some root ->
-        Sources.check_root_current source_host ~actor root
-        |> Result.map_error ~f:source_host_error
-      | None, _ -> Error Error.Uninstalled
-      | Some _, None -> Error Error.Source_unavailable)
-    ~commit:(fun response ->
-      match find_connection t connection, !admitted_root with
-      | Some entry, Some admitted ->
-        (match root_for entry request.root with
-         | Ok current when phys_equal current admitted -> Ok response
-         | Ok _ | Error _ -> Error Error.Source_unavailable)
-      | Some _, None | None, _ -> Error Error.Source_unavailable)
-    (fun entry ~checkpoint ->
+    (fun source_host root ~checkpoint ->
        let open Result.Let_syntax in
-       let%bind source_host = t.sources |> Result.of_option ~error:Error.Uninstalled in
-       let%bind root = with_gate t (fun () -> root_for entry request.root) in
        let%bind directory =
          Option.value_map request.directory ~default:(Ok None) ~f:(fun value ->
            portable_member value |> Result.map ~f:Option.some)
@@ -119,9 +161,7 @@ let handle_host_list
          P.Authoring.Source_read.Host_list_result.create ~root:request.root ~members
          |> protocol_error
        in
-       let%map response = checked_response t (W.Response.Host_list result) in
-       admitted_root := Some root;
-       response)
+       checked_response t (W.Response.Host_list result))
 ;;
 
 let handle_host_read
@@ -131,30 +171,14 @@ let handle_host_read
       (request : P.Authoring.Source_read.Host_read_request.t)
       ~checkpoint
   =
-  let admitted_root = ref None in
-  with_request
+  with_admitted_root
     t
     ~actor
     ~connection
+    ~root_id:request.root
     ~checkpoint
-    ~final_check:(fun () ->
-      match t.sources, !admitted_root with
-      | Some source_host, Some root ->
-        Sources.check_root_current source_host ~actor root
-        |> Result.map_error ~f:source_host_error
-      | None, _ -> Error Error.Uninstalled
-      | Some _, None -> Error Error.Source_unavailable)
-    ~commit:(fun response ->
-      match find_connection t connection, !admitted_root with
-      | Some entry, Some admitted ->
-        (match root_for entry request.root with
-         | Ok current when phys_equal current admitted -> Ok response
-         | Ok _ | Error _ -> Error Error.Source_unavailable)
-      | Some _, None | None, _ -> Error Error.Source_unavailable)
-    (fun entry ~checkpoint ->
+    (fun source_host root ~checkpoint ->
        let open Result.Let_syntax in
-       let%bind source_host = t.sources |> Result.of_option ~error:Error.Uninstalled in
-       let%bind root = with_gate t (fun () -> root_for entry request.root) in
        let%bind member = portable_member request.member in
        let%bind capture =
          Sources.read_root_member source_host ~actor ~root ~member ~checkpoint
@@ -182,9 +206,7 @@ let handle_host_read
            ~contents:(Captured.contents (Sources.Document_capture.source capture))
          |> protocol_error
        in
-       let%map response = checked_response t (W.Response.Host_read result) in
-       admitted_root := Some root;
-       response)
+       checked_response t (W.Response.Host_read result))
 ;;
 
 let handle_source_list

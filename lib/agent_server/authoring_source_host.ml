@@ -1742,7 +1742,7 @@ let with_root_owner host ~actor ~root ~checkpoint f =
                         Roots.resolve roots ~base:None ~locator:prefix ~checkpoint:poll
                       with
                       | Error error -> Error (Error.Root error)
-                      | Ok cursor -> f (Roots.Cursor.owner cursor) ~policy ~poll)
+                      | Ok cursor -> f (Roots.Cursor.owner cursor) ~prefix ~policy ~poll)
                   |> Result.map_error ~f:(function
                     | `Roots error -> Error.Root error
                     | `Callback error -> error))
@@ -1754,11 +1754,53 @@ let with_root_owner host ~actor ~root ~checkpoint f =
     | Revoked error -> Error error)
 ;;
 
+let root_recovery_binding host ~fs ~issuer ~actor ~root ~checkpoint =
+  with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix ~policy:_ ~poll ->
+    let open Result.Let_syntax in
+    let bind retained credential =
+      Eio.Switch.run (fun sw ->
+        let reopened =
+          try Some (Eio.Path.open_dir ~sw Eio.Path.(fs / prefix)) with
+          | Eio.Io _ -> None
+        in
+        Option.bind reopened ~f:(fun directory ->
+          let observed =
+            Local.with_root
+              directory
+              ~max_path_components:(Local.path_component_limit owner)
+              ~checkpoint:poll
+              ~f:(fun fresh -> Local.recovery_identity fresh ~checkpoint:poll)
+            |> Result.ok
+            |> Option.join
+          in
+          match observed with
+          | Some current when String.equal retained current ->
+            poll ();
+            Agent_store.Session_store.Authoring_root_recovery.bind
+              issuer
+              ~credential
+              ~configured_root:prefix
+              ~directory:retained
+          | None | Some _ -> None))
+    in
+    match
+      Actor.recovery_credential root.Root.original_actor, Actor.recovery_credential actor
+    with
+    | Some original, Some credential when Chatml_source.Digest.equal original credential
+      ->
+      let%map retained =
+        Local.recovery_identity owner ~checkpoint:poll
+        |> Result.map_error ~f:(fun error -> Error.Local error)
+      in
+      Option.bind retained ~f:(fun retained -> bind retained credential)
+    | _ -> Ok None)
+;;
+
 let list_root_directory ?max_entries host ~actor ~root ~directory ~checkpoint =
   if Option.value_map max_entries ~default:false ~f:(fun value -> value < 0)
   then Error Error.Result_limit
   else
-    with_root_owner host ~actor ~root ~checkpoint (fun owner ~policy ~poll ->
+    with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix:_ ~policy ~poll ->
       list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll)
 ;;
 
@@ -1766,7 +1808,7 @@ let read_root_member ?max_bytes host ~actor ~root ~member ~checkpoint =
   if Option.value_map max_bytes ~default:false ~f:(fun value -> value <= 0)
   then Error Error.Result_limit
   else
-    with_root_owner host ~actor ~root ~checkpoint (fun owner ~policy ~poll ->
+    with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix:_ ~policy ~poll ->
       let maximum =
         Int.min
           host.limits.max_read_bytes

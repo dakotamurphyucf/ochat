@@ -164,6 +164,7 @@ let create
   in
   let authoring_features =
     [ Authoring_features.core
+    ; Authoring_features.root_recovery
     ; Authoring_features.bundle
     ; Authoring_features.semantic
     ; Authoring_features.lexical

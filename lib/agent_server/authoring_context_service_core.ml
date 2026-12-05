@@ -82,6 +82,7 @@ end
 module Selected_feature = struct
   type t =
     | Core_authoring
+    | Root_recovery
     | Bundle_upload
     | Semantic
     | Binding_navigation
@@ -461,6 +462,8 @@ let with_request
         let selected_features =
           match feature with
           | Selected_feature.Core_authoring -> [ P.Authoring.Features.core ]
+          | Root_recovery ->
+            [ P.Authoring.Features.core; P.Authoring.Features.root_recovery ]
           | Bundle_upload -> [ P.Authoring.Features.bundle ]
           | Semantic -> [ P.Authoring.Features.semantic ]
           | Binding_navigation ->
