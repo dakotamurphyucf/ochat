@@ -22,7 +22,7 @@ import { checkQualification } from '../scripts/verify-production.mjs';
 import redirectWorker from '../redirect/worker.mjs';
 import { browserFixture } from './fixtures/browser-evidence.mjs';
 
-test('every named evidence upload replaces its previous attempt without masking upload failures', async () => {
+test('named evidence uploads preserve attempt custody without masking upload failures', async () => {
   const workflow = parse(
     await fs.readFile(
       new URL('../../.github/workflows/website.yml', import.meta.url),
@@ -35,18 +35,48 @@ test('every named evidence upload replaces its previous attempt without masking 
       .map((step) => ({ job, step })),
   );
   assert.ok(uploads.length > 0);
+  // The Darwin bundle producer names both audit and handoff artifacts by
+  // attempt. The other native uploads include the attempt in the workflow.
+  const attemptScopedUploads = new Map([
+    ['${{ steps.prepare.outputs.artifactName }}', 'darwin-prepare'],
+    ['darwin-prepare-evidence-${{ github.run_attempt }}', 'darwin-prepare'],
+    ['darwin-warm-evidence-${{ github.run_attempt }}', 'darwin-qualify'],
+    [
+      'desktop-native-${{ github.run_id }}-${{ github.run_attempt }}',
+      'desktop-qualify',
+    ],
+    [
+      'desktop-failure-receipts-${{ github.run_id }}-${{ github.run_attempt }}',
+      'desktop-qualify',
+    ],
+  ]);
+  const observedAttemptUploads = [];
   for (const { job, step } of uploads) {
-    assert.ok(step.with.name, `${job}: evidence must have an explicit name`);
-    assert.equal(
-      step.with.overwrite,
-      true,
-      `${job}/${step.with.name}: reruns must replace evidence`,
-    );
+    const { name, overwrite } = step.with;
+    assert.ok(name, `${job}: evidence must have an explicit name`);
+    if (attemptScopedUploads.has(name)) {
+      assert.equal(job, attemptScopedUploads.get(name));
+      assert.ok(
+        overwrite === undefined || overwrite === false,
+        `${job}/${name}: preserve evidence for this attempt`,
+      );
+      observedAttemptUploads.push(name);
+    } else {
+      assert.equal(
+        overwrite,
+        true,
+        `${job}/${name}: reruns must replace evidence`,
+      );
+    }
     assert.ok(
       !step['continue-on-error'],
       `${job}: upload failures must remain failures`,
     );
   }
+  assert.deepEqual(
+    observedAttemptUploads.sort(),
+    [...attemptScopedUploads.keys()].sort(),
+  );
   for (const [job, name] of Object.entries({
     changes: 'ci-selection',
     semantics: 'website-semantic-evidence',
@@ -192,6 +222,9 @@ test('workflow skips drafts, runs selected checks concurrently, and requires the
     'website',
     'browser',
     'website-qualification',
+    'darwin-prepare',
+    'darwin-qualify',
+    'desktop-qualify',
   ]);
   assert.equal(
     gate.if,
