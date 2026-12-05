@@ -124,7 +124,7 @@ let review t =
 
 let current_quit t pending = Option.exists t.quit ~f:(phys_equal pending)
 
-let current_review t review =
+let current_review t (review : review) =
   is_current t review.window && not (App.Window.is_closed review.window)
 ;;
 
