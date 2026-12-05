@@ -164,7 +164,6 @@ val clear_command_text
 val observe_draft
   :  t
   -> window:Gpuio_eio.App.Window.t
-  -> editor:Gpuio_eio.Text_input.t
   -> Input.Event.t
   -> Workbench.action
 

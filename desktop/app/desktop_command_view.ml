@@ -491,7 +491,7 @@ let composer mounted ~window ~editor ~find_editor ~layout ~resources ~close_insp
           editor
           ~style:field_style
           ~initial_text:draft
-          ~on_event:(Mounted.observe_draft mounted ~window ~editor)
+          ~on_event:(Mounted.observe_draft mounted ~window)
       ]
   in
   let compact = Workbench.Layout.compact layout in
