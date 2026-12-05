@@ -54,6 +54,7 @@
   organization_store
   organization_root
   protected_approval_key
+  authoring_root_recovery_key
   session_store
   local_operator
   blob_metadata
@@ -87,6 +88,7 @@
   commit_writer
   recovery_restoration_cache
   protected_approval_key
+  authoring_root_recovery_key
   recovery
   history_revision_conversion
   idempotency_capacity

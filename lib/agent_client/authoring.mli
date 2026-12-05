@@ -36,6 +36,13 @@ val is_current_context : t -> P.Context.Expected.t -> bool
 
 val roots : t -> (P.Source_read.Roots_result.t, Agent_protocol.Error.t) result
 
+(** Corroborate the exact fresh [root]. [None] means the host cannot prove
+    continuity for this authenticated actor and directory. *)
+val root_recovery_binding
+  :  t
+  -> root:Id.Authoring_root.t
+  -> (Chatml_source.Digest.t option, Agent_protocol.Error.t) result
+
 val list_host_members
   :  t
   -> P.Source_read.Host_list_request.t

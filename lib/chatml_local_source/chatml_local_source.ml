@@ -250,6 +250,14 @@ let identity t ~checkpoint =
     |> Result.map_error ~f:(Error.native Observe_directory))
 ;;
 
+let recovery_identity t ~checkpoint =
+  with_operation t Observe_directory ~f:(fun () ->
+    poll checkpoint;
+    let identity = joined (fun () -> Native.recovery_identity t.descriptor) in
+    poll checkpoint;
+    Ok identity)
+;;
+
 let components t member operation =
   let parts = String.split (Source.Portable_path.to_string member) ~on:'/' in
   if List.length parts > t.max_path_components

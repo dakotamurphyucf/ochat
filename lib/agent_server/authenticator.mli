@@ -53,8 +53,8 @@ val authenticate_reverse_proxy
   -> Request_identity.t
   -> (Agent_protocol.Principal.t option, Agent_protocol.Error.t) result
 
-(** Matches the exact original static record and retains only its expiry, never
-    the token/digest. [now] is trusted and non-yielding. *)
+(** Matches the exact original static record and retains original expiry and
+    a domain-separated recovery fingerprint. No token bytes leave authentication. [now] is trusted and non-yielding. *)
 val authenticate_bearer_actor
   :  t
   -> now:(unit -> Agent_protocol.Timestamp.t)

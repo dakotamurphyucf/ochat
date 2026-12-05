@@ -6,6 +6,7 @@ module Request : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Request.t
     | Host_list of Authoring_context.Source_read.Host_list_request.t
     | Host_read of Authoring_context.Source_read.Host_read_request.t
     | Context_open of Authoring_context.Context.Open_request.t
@@ -38,6 +39,7 @@ module Response : sig
   type t =
     | Capabilities of Authoring_common.Capabilities.t
     | Roots of Authoring_context.Source_read.Roots_result.t
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Response.t
     | Host_list of Authoring_context.Source_read.Host_list_result.t
     | Host_read of Authoring_context.Source_read.Host_read_result.t
     | Context_open of Authoring_context.Context.t

@@ -23,6 +23,9 @@ module Features : sig
       are selected separately only after their handlers are installed. *)
   val core : string
 
+  (** Separately negotiated corroboration of a currently admitted host root. *)
+  val root_recovery : string
+
   (** Separately negotiated immutable upload access. An upload-only principal
       need not select [core] or open a source context. *)
   val bundle : string
@@ -60,6 +63,7 @@ module Method : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery
     | Host_list
     | Host_read
     | Context_open

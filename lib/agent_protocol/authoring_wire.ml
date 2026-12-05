@@ -22,6 +22,7 @@ module Request = struct
   type t =
     | Capabilities
     | Roots
+    | Root_recovery of X.Source_read.Root_recovery.Request.t
     | Host_list of X.Source_read.Host_list_request.t
     | Host_read of X.Source_read.Host_read_request.t
     | Context_open of X.Context.Open_request.t
@@ -47,6 +48,7 @@ module Request = struct
   let method_name = function
     | Capabilities -> A.Method.to_string A.Method.Capabilities
     | Roots -> A.Method.to_string A.Method.Roots
+    | Root_recovery _ -> A.Method.to_string A.Method.Root_recovery
     | Host_list _ -> A.Method.to_string A.Method.Host_list
     | Host_read _ -> A.Method.to_string A.Method.Host_read
     | Context_open _ -> A.Method.to_string A.Method.Context_open
@@ -71,6 +73,7 @@ module Request = struct
 
   let params = function
     | Capabilities | Roots -> `Object []
+    | Root_recovery request -> X.Source_read.Root_recovery.Request.to_json request
     | Host_list request -> X.Source_read.Host_list_request.to_json request
     | Host_read request -> X.Source_read.Host_read_request.to_json request
     | Context_open request -> X.Context.Open_request.to_json request
@@ -96,6 +99,8 @@ module Request = struct
   let decoders =
     [ "authoring.capabilities", map empty (fun () -> Capabilities)
     ; "authoring.roots", map empty (fun () -> Roots)
+    ; ( "authoring.root.recovery"
+      , map X.Source_read.Root_recovery.Request.of_json (fun x -> Root_recovery x) )
     ; ( "authoring.host.list"
       , map X.Source_read.Host_list_request.of_json (fun x -> Host_list x) )
     ; ( "authoring.host.read"
@@ -143,6 +148,7 @@ module Response = struct
   type t =
     | Capabilities of A.Capabilities.t
     | Roots of X.Source_read.Roots_result.t
+    | Root_recovery of X.Source_read.Root_recovery.Response.t
     | Host_list of X.Source_read.Host_list_result.t
     | Host_read of X.Source_read.Host_read_result.t
     | Context_open of X.Context.t
@@ -168,6 +174,7 @@ module Response = struct
   let method_name = function
     | Capabilities _ -> A.Method.to_string A.Method.Capabilities
     | Roots _ -> A.Method.to_string A.Method.Roots
+    | Root_recovery _ -> A.Method.to_string A.Method.Root_recovery
     | Host_list _ -> A.Method.to_string A.Method.Host_list
     | Host_read _ -> A.Method.to_string A.Method.Host_read
     | Context_open _ -> A.Method.to_string A.Method.Context_open
@@ -193,6 +200,7 @@ module Response = struct
   let to_json = function
     | Capabilities value -> A.Capabilities.to_json value
     | Roots value -> X.Source_read.Roots_result.to_json value
+    | Root_recovery value -> X.Source_read.Root_recovery.Response.to_json value
     | Host_list value -> X.Source_read.Host_list_result.to_json value
     | Host_read value -> X.Source_read.Host_read_result.to_json value
     | Context_open value | Context_refresh value -> X.Context.to_json value
@@ -216,6 +224,8 @@ module Response = struct
   let decoders =
     [ "authoring.capabilities", map A.Capabilities.of_json (fun x -> Capabilities x)
     ; "authoring.roots", map X.Source_read.Roots_result.of_json (fun x -> Roots x)
+    ; ( "authoring.root.recovery"
+      , map X.Source_read.Root_recovery.Response.of_json (fun x -> Root_recovery x) )
     ; ( "authoring.host.list"
       , map X.Source_read.Host_list_result.of_json (fun x -> Host_list x) )
     ; ( "authoring.host.read"

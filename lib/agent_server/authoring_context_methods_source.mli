@@ -10,6 +10,15 @@ val handle_roots
   -> checkpoint:(unit -> unit)
   -> (W.Response.t, Error.t) result
 
+val handle_root_recovery
+  :  t
+  -> fs:Eio.Fs.dir_ty Eio.Path.t
+  -> issuer:Agent_store.Session_store.Authoring_root_recovery.t
+  -> actor:Operator_authorization.t
+  -> connection:Connection_context.t
+  -> P.Authoring.Source_read.Root_recovery.Request.t
+  -> (W.Response.t, Error.t) result
+
 val handle_host_list
   :  t
   -> actor:Operator_authorization.t

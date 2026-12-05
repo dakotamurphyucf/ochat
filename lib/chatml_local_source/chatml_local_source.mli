@@ -113,6 +113,15 @@ val open_subroot
     lifecycle and caller checkpoint/cancellation behavior match read/fold. *)
 val identity : t -> checkpoint:(unit -> unit) -> (Directory_identity.t, Error.t) Result.t
 
+(** Private comparison input for durable recovery. Includes the exact opened
+    directory's device, inode and birth time. [None] means the platform or
+    filesystem supplied insufficient evidence. This value conveys no authority
+    and must not be sent to clients. *)
+val recovery_identity
+  :  t
+  -> checkpoint:(unit -> unit)
+  -> (string option, Error.t) Result.t
+
 (** Explicit idempotent joined release. First rejects new operations, joins
     active native operations and closes the retained descriptor. The switch's
     finalizer may safely repeat this call. Explicit close unregisters its release

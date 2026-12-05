@@ -166,6 +166,20 @@ let roots t =
     | Error _ as failure -> failure)
 ;;
 
+let root_recovery_binding t ~root =
+  with_request_lock t (fun () ->
+    let open Result.Let_syntax in
+    let%bind () =
+      Authoring_connection.require_feature t.endpoint P.Features.root_recovery
+    in
+    let request = P.Source_read.Root_recovery.Request.create ~root in
+    match send t (W.Request.Root_recovery request) with
+    | Ok (W.Response.Root_recovery result) when Id.Authoring_root.equal result.root root
+      -> Ok result.binding
+    | Ok _ -> incompatible "authoring root recovery result changed root"
+    | Error _ as failure -> failure)
+;;
+
 let list_host_members t (request : P.Source_read.Host_list_request.t) =
   with_request_lock t (fun () ->
     match send t (W.Request.Host_list request) with
