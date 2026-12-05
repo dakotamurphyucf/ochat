@@ -58,6 +58,6 @@ val discard_unrecorded : t -> (Checkpoint.change list, string) result
 val prepare_changes
   :  t
   -> origin:origin
-  -> initial:Member.t option
+  -> initial:member option
   -> [ `Keep of (member * Studio_draft_record.t) list | `Discard of member list ]
   -> (Checkpoint.change list, string) result

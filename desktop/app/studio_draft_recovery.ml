@@ -34,7 +34,7 @@ type member =
 
 type manifest =
   { source_origin : origin
-  ; initial : Member.t option
+  ; initial : member option
   ; members : member list
   }
 
@@ -65,12 +65,7 @@ let invalid_field _ = invalid
 let unavailable = "The original working copy or Studio runtime is unavailable."
 let max_members = 12
 let origin (t : t) = Option.map t.manifest ~f:(fun manifest -> manifest.source_origin)
-
-let initial (t : t) =
-  Option.bind t.manifest ~f:(fun manifest ->
-    Option.bind manifest.initial ~f:(fun path ->
-      List.find manifest.members ~f:(fun member -> Member.equal member.path path)))
-;;
+let initial (t : t) = Option.bind t.manifest ~f:(fun manifest -> manifest.initial)
 
 let has_candidate (t : t) member =
   Option.exists t.manifest ~f:(fun manifest ->
@@ -160,8 +155,7 @@ let encode manifest =
     (`Array
         [ `String "studio-manifest-v1"
         ; origin_json manifest.source_origin
-        ; Option.value_map manifest.initial ~default:`Null ~f:(fun path ->
-            `String (Member.to_string path))
+        ; Option.value_map manifest.initial ~default:`Null ~f:member_json
         ; `Array (List.map manifest.members ~f:member_json)
         ])
 ;;
@@ -171,8 +165,8 @@ let valid manifest =
   (not (List.is_empty members))
   && List.length members <= max_members
   && (not (List.contains_dup members ~compare:compare_member))
-  && Option.for_all manifest.initial ~f:(fun path ->
-    List.exists members ~f:(fun member -> Member.equal member.path path))
+  && Option.for_all manifest.initial ~f:(fun member ->
+    List.mem members member ~equal:equal_member)
 ;;
 
 let decode encoded =
@@ -188,8 +182,7 @@ let decode encoded =
     let%bind initial =
       match initial with
       | `Null -> Ok None
-      | `String path -> Result.map (member_path path) ~f:Option.some
-      | _ -> Error invalid
+      | member -> Result.map (member_of_json member) ~f:Option.some
     in
     let%bind members = List.map members ~f:member_of_json |> Result.all in
     let manifest = { source_origin; initial; members } in
@@ -273,8 +266,8 @@ let manifest_change (t : t) manifest =
 ;;
 
 let remaining_initial manifest members =
-  Option.filter manifest.initial ~f:(fun path ->
-    List.exists members ~f:(fun member -> Member.equal member.path path))
+  Option.filter manifest.initial ~f:(fun member ->
+    List.mem members member ~equal:equal_member)
 ;;
 
 let retire saved ~current =
