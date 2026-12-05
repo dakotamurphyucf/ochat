@@ -21,6 +21,10 @@ val path : t -> string
     alive while dependent stores operate. *)
 val is_live : t -> bool
 
+(** Check that the actual lock descriptor is still the single-linked regular
+    file inside an already opened directory. This check may yield. *)
+val matches_directory : t -> _ Eio.Path.t -> bool
+
 (** [acquire] obtains a nonblocking exclusive kernel lock. Stale metadata is
     overwritten only after the kernel grants ownership. *)
 val acquire

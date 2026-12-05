@@ -1950,6 +1950,19 @@ let%expect_test "named root recovery compares fresh admitted roots across daemon
         |> ok
       in
       different scope_changed);
+    run both (fun sw daemon ->
+      with_http sw daemon principal ~recovery:true (fun _ _ client ->
+        let root_id = one_root client in
+        let data = Eio.Path.(Eio.Stdenv.fs env / root / "data") in
+        let moved = Eio.Path.(Eio.Stdenv.fs env / root / "original-data") in
+        Eio.Path.rename data moved;
+        Exn.protect
+          ~finally:(fun () ->
+            Eio.Path.rmdir data;
+            Eio.Path.rename moved data)
+          ~f:(fun () ->
+            Eio.Path.mkdir ~perm:0o700 data;
+            assert (Option.is_none (binding client root_id)))));
     run (configure [ other ]) (fun sw daemon ->
       with_http sw daemon principal ~recovery:true (fun _ _ client ->
         assert (List.is_empty (roots client))));

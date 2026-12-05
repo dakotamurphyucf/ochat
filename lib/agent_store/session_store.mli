@@ -92,9 +92,10 @@ module Authoring_root_recovery : sig
 
   (** Load or create the private issuer under the exact current Store lock.
       Malformed or insecure identity storage makes recovery unavailable. *)
-  val create : store -> (t, Store_error.t) result
+  val create : store -> sw:Eio.Switch.t -> (t, Store_error.t) result
 
-  (** Final host-only comparison. [None] if this issuer lost its Store owner. *)
+  (** Host-only comparison. Re-observes the configured Store path and exact
+      live lock on the retained Store directory. May yield. [None] on lost custody. *)
   val bind
     :  t
     -> credential:Chatml_source.Digest.t

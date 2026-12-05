@@ -208,7 +208,7 @@ let create ~env ~sw ~clock ~project_sources ~store ~policy ~initialize_limits ~c
       Option.bind partial.source ~f:(fun _ ->
         if policy.core
         then
-          Agent_store.Session_store.Authoring_root_recovery.create store
+          Agent_store.Session_store.Authoring_root_recovery.create store ~sw
           |> Result.ok
           |> Option.map ~f:(fun issuer -> Eio.Stdenv.fs env, issuer)
         else None)

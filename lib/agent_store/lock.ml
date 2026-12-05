@@ -30,6 +30,26 @@ let is_live t =
 
 let eio_path env path = Eio.Path.(Eio.Stdenv.fs env / path)
 
+let matches_directory t directory =
+  if not (is_live t)
+  then false
+  else (
+    try
+      let held = Eio.File.stat t.file in
+      let named =
+        Eio.Path.stat ~follow:false Eio.Path.(directory / Filename.basename t.path)
+      in
+      match held.kind, named.kind with
+      | `Regular_file, `Regular_file ->
+        Int64.equal held.dev named.dev
+        && Int64.equal held.ino named.ino
+        && Int64.equal named.nlink 1L
+        && is_live t
+      | _ -> false
+    with
+    | Eio.Io _ -> false)
+;;
+
 let timestamp env =
   Eio.Time.now (Eio.Stdenv.clock env)
   |> Time_ns.Span.of_sec

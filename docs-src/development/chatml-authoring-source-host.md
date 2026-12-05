@@ -132,8 +132,10 @@ the root ID and may contain a host-issued opaque binding. Existing roots,
 list, read and context requests retain their original formats and authorization.
 Continue to use the current connection's root ID for any subsequent request.
 
-The host checks the current read grant and the original and current
-authentication. The binding covers the persistent Store, the exact admitted
+The host checks the current root read grant and the original and current
+authentication. It retains the issuing Store directory and checks the live
+daemon lock and current path before issuing a binding. The binding covers the
+persistent Store, the exact admitted
 root's private physical identity, its configured locator and the authenticated
 credential's identity. The filesystem observation compares the original
 admitted descriptor with the directory presently at that configuration. It
@@ -148,5 +150,6 @@ Custom proxy and bearer identities lack a durable credential witness. A
 successful match describes the current grant. The server does not retain a
 history of past deny/allow configuration changes, so an identical grant and
 credential reinstated before the next observation compares as that current
-identity. Clients must still re-admit the exact project and verify its
-captured inventory under current access before exposing kept draft content.
+identity. The root binding carries no Project or member permission. Clients must still
+re-admit the exact Project selection, read the requested members and verify
+the captured inventory under current access before exposing kept draft content.
