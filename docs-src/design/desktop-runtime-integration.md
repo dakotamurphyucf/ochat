@@ -169,6 +169,24 @@ and existing authorization. This is shared OChat protocol and service work.
 [Read paging](../../lib/agent_server/pagination.ml),
 [Client history reducer](../../lib/agent_client/projection.ml)
 
+## Private drafts on Quit
+
+Conversation and Studio share a checkpoint store on the Mac running Desktop.
+Choosing **Keep drafts and quit** is the point at which the workbench may
+persist unsent text and unsaved edits. Opening the Quit sheet can inspect
+checkpoint metadata. Canceling the sheet leaves the editors open.
+
+Each editor supplies an identity derived from its freshly admitted destination.
+The store can look up a revision without reading its contents. Reopening a
+draft requires the same authorized destination and exact stored revision.
+A named runtime receives no copy of the private draft from this mechanism.
+
+A single local commit covers both editors. The Quit sheet records the current
+store generation before collecting its choices. If another process changes
+the store, the user must review the choice again. A confirmed discard advances
+the generation even when that destination has no previous checkpoint. This
+prevents an older Quit sheet from republishing a draft after discard.
+
 ## Scope and verification
 
 Qualify the first slice with production host/client wiring and deterministic

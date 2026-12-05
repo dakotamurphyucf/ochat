@@ -1,0 +1,8 @@
+(library
+ (name ochat_desktop_draft_checkpoint)
+ (wrapped false)
+ (modules desktop_draft_checkpoint draft_checkpoint_index)
+ (private_modules draft_checkpoint_index)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core digestif eio eio.unix private_storage mirage-crypto-rng)
+ (preprocess (pps ppx_jane)))
