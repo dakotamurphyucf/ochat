@@ -296,9 +296,16 @@ let check_retained_studio_lineage env fixture =
     let remains member = Option.is_some (candidate member) in
     let unchanged_sibling () = Recovery.equal_lineage sibling_lineage (lineage sibling) in
     let backup = { original with placement = Backup } in
+    let pending_attach = candidate original |> Option.value_exn in
+    require
+      (Result.is_ok (Recovery.recheck pending_attach ~current))
+      "current Studio draft was unavailable";
     apply Local [ lineage original ] (`Discard [ backup ]);
     require
-      ((not (remains original)) && (not (remains backup)) && unchanged_sibling ())
+      ((not (remains original))
+       && (not (remains backup))
+       && unchanged_sibling ()
+       && Result.is_error (Recovery.recheck pending_attach ~current))
       "discarding a backed-up editor reopened its original checkpoint";
     let renamed = member "renamed.chatmd" Editor in
     apply Local [] (`Keep [ original, record ]);

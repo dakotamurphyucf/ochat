@@ -269,6 +269,19 @@ let read candidate ~current =
     if current () then Studio_draft_record.decode encoded else Error unavailable)
 ;;
 
+let recheck candidate ~current =
+  let open Result.Let_syntax in
+  let { folder; revision; _ } = candidate in
+  if not (current ())
+  then Error unavailable
+  else (
+    let%bind () = check_manifest folder in
+    let%bind latest = observe folder.store (lineage candidate).key in
+    if current () && Option.exists latest ~f:(Checkpoint.equal_revision revision)
+    then Ok ()
+    else Error unavailable)
+;;
+
 let without members removed =
   List.filter members ~f:(fun member -> not (List.mem removed member ~equal:equal_member))
 ;;

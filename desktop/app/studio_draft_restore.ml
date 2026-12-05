@@ -90,6 +90,7 @@ let install
   scoped scope (fun () ->
     let open Result.Let_syntax in
     let%bind snapshot = attached 0.01 in
+    let%bind () = Recovery.recheck candidate ~current in
     let%bind () = if current () then verify_backing disk ~observe else unavailable in
     let%bind () = if current () then Ok () else unavailable in
     Option.iter authority ~f:(Documents.guard_draft_authority tab);
