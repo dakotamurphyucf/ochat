@@ -317,6 +317,16 @@ let open_local_member
           let open Effect.Let_syntax in
           match Documents.current t.documents with
           | None -> Effect.Ignore
+          | Some tab
+            when Option.exists
+                   (Studio_file_edit.draft_lineage t.file_edits tab)
+                   ~f:(Recovery.equal_lineage (Recovery.lineage candidate)) ->
+            (* Explorer selection also reaches this path for a live tab. Its
+               edits and Undo history remain authoritative until it closes. *)
+            on_selected ()
+          | Some tab when Option.is_some (Studio_file_edit.draft_lineage t.file_edits tab)
+            ->
+            report t copy "Close the current retained draft before restoring another one."
           | Some tab ->
             let unchanged =
               Option.exists
@@ -355,7 +365,9 @@ let open_local_member
                     ~authority:
                       (Option.map copy.draft_authority ~f:(fun _ -> source_current))
                     candidate
-                    ~current
+                    ~current:(fun () ->
+                      current ()
+                      && Option.is_none (Studio_file_edit.draft_lineage t.file_edits tab))
                     ~remember:(Studio_file_edit.remember_checkpoint t.file_edits tab)
               in
               match installed with

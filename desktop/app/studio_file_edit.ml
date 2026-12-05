@@ -539,6 +539,8 @@ let restore t target =
     let open Effect.Let_syntax in
     match backup t target with
     | None -> finish t
+    | Some _ when Option.is_some (draft_lineage t target.tab) ->
+      failure t target "Close the current retained draft before restoring another one."
     | Some saved ->
       let%bind read = Native.read (document target) in
       (match read with
@@ -554,7 +556,10 @@ let restore t target =
                  target
                  "The file changed on disk. Review it before restoring a draft."
              | Ok _ ->
-               let%bind admitted = Effect.of_thunk (fun () -> current t target) in
+               let%bind admitted =
+                 Effect.of_thunk (fun () ->
+                   current t target && Option.is_none (draft_lineage t target.tab))
+               in
                if not admitted
                then finish t
                else (

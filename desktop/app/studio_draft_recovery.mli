@@ -56,6 +56,9 @@ val candidate : t -> member -> (candidate option, string) result
     and current project inventory checked by the live authoring owner. *)
 val read : candidate -> current:(unit -> bool) -> (Studio_draft_record.t, string) result
 
+(** Revalidate exact membership and revision after waiting for native attachment. *)
+val recheck : candidate -> current:(unit -> bool) -> (unit, string) result
+
 (** Retire only the exact candidate after a successful Save or explicit
     Discard. Reading, opening and hiding never retire an earlier checkpoint. *)
 val retire : candidate -> current:(unit -> bool) -> (unit, string) result
