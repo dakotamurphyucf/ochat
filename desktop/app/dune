@@ -9,6 +9,7 @@
   gpuio.protocol
   agent_client
   agent_protocol
+  ochat_desktop_draft_checkpoint
   ochat_desktop_conversation
   ochat_desktop_session
   ochat_desktop_session_pool)
@@ -88,6 +89,7 @@
   ochat.inference
   ochat_desktop_session
   ochat_desktop_hosts
+  ochat_desktop_draft_checkpoint
   ochat_desktop_conversation
   ochat_desktop_drafts
   ochat_desktop_session_pool

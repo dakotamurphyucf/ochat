@@ -1,0 +1,6 @@
+(library
+ (name desktop_draft_checkpoint_tests)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core core_unix eio eio_main mirage-crypto-rng.unix ochat_desktop_draft_checkpoint)
+ (inline_tests)
+ (preprocess (pps ppx_jane)))
