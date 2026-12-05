@@ -22,6 +22,7 @@
   ochat.source)
  (foreign_stubs
   (language c)
-  (names workspace_files_stubs))
+  (names workspace_files_stubs)
+  (include_dirs ../../../lib/chatml_local_source))
  (preprocess
   (pps ppx_jane)))

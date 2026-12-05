@@ -72,12 +72,14 @@
   gpuio.eio
   gpuio.protocol
   bonsai
+  base64
   digestif
   mtime
   uri
   ochat.agent_session
   ochat.chatmd
   ochat.chatmd_source_input
+  ochat.chatml_source
   ochat.document_schema
   ochat.history_chatmd
   ochat.private_storage

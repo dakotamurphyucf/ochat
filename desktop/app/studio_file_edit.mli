@@ -27,6 +27,18 @@ val restore : t -> target -> unit Bonsai.Effect.t
 val has_backup : t -> target -> bool
 val has_backups : t -> bool
 
+module Draft_backup : sig
+  type t = private
+    { copy : int
+    ; member : Source.Portable_path.t
+    ; backing : Files.Observation.t
+    ; contents : Gpuio.Editor_document.Contents.t
+    ; selection : Gpuio.Text_input.Selection.t
+    }
+end
+
+val draft_backups : t -> Draft_backup.t list
+
 (** A definite name collision leaves disk unchanged and calls for a different
     spelling. Other failures carry their operation or recovery diagnostic. *)
 module Name_error : sig
@@ -61,6 +73,31 @@ val review : t -> Review.t option
 val dismiss : t -> Review.t -> unit Bonsai.Effect.t
 val reload : t -> Review.t -> unit Bonsai.Effect.t
 val describe : Files.Error.t -> string
+
+module Retained_review : sig
+  type t
+
+  val member : t -> string
+  val draft : t -> string
+  val on_disk : t -> string
+end
+
+val retained_review : t -> Retained_review.t option
+
+val review_retained
+  :  t
+  -> target
+  -> draft:string
+  -> still_current:(unit -> bool)
+  -> restore:(unit -> unit Bonsai.Effect.t)
+  -> discard:(unit -> unit Bonsai.Effect.t)
+  -> unit
+
+val decide_retained
+  :  t
+  -> Retained_review.t
+  -> [ `Cancel | `Restore | `Discard ]
+  -> unit Bonsai.Effect.t
 
 module For_testing : sig
   (** Keep the production preparation, dispatch and acknowledgement, with

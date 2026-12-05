@@ -21,17 +21,20 @@ module Copy = Studio_remote_working_copy.Remote_working_copy
 module Publication = Studio_publication_owner
 module Trace = Studio_trace.Trace_service
 module Trace_receipt = Studio_trace.Trace_receipt
+module Draft_quit_plan = Studio_draft_quit
+module Profile = Ochat_desktop_hosts.Runtime_profile
 
 module Endpoint = struct
   type t =
     { name : string
     ; runtime : Runtime.t
     ; borrowed : bool
+    ; draft_profile : Profile.t option
     ; current : unit -> bool
     }
 
-  let create ?(borrowed = false) ~name runtime ~current =
-    { name; runtime; borrowed; current }
+  let create ?(borrowed = false) ?draft_profile ~name runtime ~current =
+    { name; runtime; borrowed; draft_profile; current }
   ;;
 
   let name t = t.name
@@ -137,7 +140,7 @@ type t =
   ; next_id : unit -> int
   }
 
-let create app ~env =
+let create ?draft_checkpoint app ~env =
   let documents = Documents.create app ~clock:env#mono_clock ~domain_mgr:env#domain_mgr in
   let changes = Var.create 0 in
   let changed () = Var.set changes (Var.get changes + 1) in
@@ -146,7 +149,7 @@ let create app ~env =
     Int.incr serial;
     !serial
   in
-  let local = Local.create app ~env ~documents ~next_id ~changed in
+  let local = Local.create ?draft_checkpoint app ~env ~documents ~next_id ~changed in
   { app
   ; clock = env#clock
   ; documents
@@ -169,8 +172,9 @@ let create app ~env =
 let documents t = t.documents
 let visit_generation t = t.visit_generation
 let file_edits t = Local.file_edits t.local
+let has_retained_backup t = Local.has_retained_backup t.local
+let review_retained_backup t = Local.review_retained_backup t.local
 let file_target t = Local.file_target t.local
-let pick_local t = Local.pick_local t.local
 let select_local t = Local.select_local t.local
 let can_rename t = Local.can_rename t.local
 let create_chatmd t = Local.create_chatmd t.local
@@ -199,6 +203,93 @@ let testing_host t =
     Option.filter t.active ~f:(fun host ->
       (not host.suspended) && host.endpoint.current ())
   else None
+;;
+
+let readmit_draft t original =
+  let module Named = Studio_named_draft_origin in
+  let missing = "Connect to the original Studio runtime, then reopen the working copy." in
+  let approved, _ =
+    List.partition_tf t.hosts ~f:(fun host ->
+      Option.exists host.endpoint.draft_profile ~f:(fun profile ->
+        Named.profile_matches profile original))
+  in
+  match approved with
+  | [ host ] when host.endpoint.current () && not host.suspended ->
+    (match host.connection with
+     | Ready (connection, client, _, services) when Services.is_current services ->
+       let epoch = host.approval_epoch in
+       let current () =
+         host.endpoint.current ()
+         && (not host.suspended)
+         && Int.equal epoch host.approval_epoch
+         &&
+         match host.connection with
+         | Ready (active, _, _, service) ->
+           phys_equal active connection
+           && phys_equal service services
+           && Services.is_current services
+         | Connecting | Unavailable _ -> false
+       in
+       let recheck members =
+         Named.recheck original client ~members ~current ~authorize:(fun () ->
+           Runtime.verify host.endpoint.runtime)
+         |> Result.map_error ~f:(fun _ ->
+           "The original runtime no longer verifies this Project or its source access.")
+       in
+       Ok ({ current; recheck } : Local.draft_authority)
+     | Ready _ | Connecting | Unavailable _ -> Error missing)
+  | _ -> Error missing
+;;
+
+let pick_local t window = Local.pick_local t.local window ~readmit:(readmit_draft t)
+
+let draft_review_current t =
+  let local = Local.draft_review_current t.local in
+  let hosts = t.hosts in
+  let host_fences =
+    List.map hosts ~f:(fun host ->
+      let active = host.endpoint.current () in
+      let epoch = host.approval_epoch in
+      let connection = host.connection in
+      fun () ->
+        Bool.equal active (host.endpoint.current ())
+        && Int.equal epoch host.approval_epoch
+        && phys_equal connection host.connection)
+  in
+  fun () ->
+    local ()
+    && phys_equal hosts t.hosts
+    && List.for_all host_fences ~f:(fun check -> check ())
+;;
+
+let draft_quit_plan t store action =
+  let open Effect.Let_syntax in
+  let%bind current = Effect.of_thunk (fun () -> draft_review_current t) in
+  let%bind reviewed =
+    Documents.Draft_review.prepare
+      t.documents
+      ~keep:
+        (match action with
+         | `Keep -> true
+         | `Discard -> false)
+  in
+  match reviewed with
+  | Error message -> Effect.return (Error message)
+  | Ok native ->
+    Effect.Expert.of_fun ~f:(fun ~callback ->
+      let backups = Studio_file_edit.draft_backups (Local.file_edits t.local) in
+      let failed = Error "Studio draft review was interrupted." in
+      let copies = Local.draft_copies t.local ~readmit:(readmit_draft t) in
+      let launched =
+        Scope.start
+          (App.scope t.app)
+          ~f:(fun () ->
+            Draft_quit_plan.prepare store ~native ~copies ~backups ~current action)
+          ~on_result:(fun result ->
+            Effect.of_thunk (fun () ->
+              callback (Result.ok result |> Option.value ~default:failed)))
+      in
+      if Result.is_error launched then callback failed)
 ;;
 
 let selected t = if Local.active t.local then None else testing_host t
@@ -971,6 +1062,7 @@ module Remote_copy = struct
     ; connection : Agent_client.Connection.t
     ; project_name : string
     ; plan : Copy.plan
+    ; draft_origin : Studio_draft_recovery.named option
     ; still_selected : unit -> bool
     }
 
@@ -1028,10 +1120,15 @@ let review_copy t ~visible ~on_result =
               Copy.prepare client capture ~still_selected ~authorize:(fun () ->
                 Runtime.verify host.endpoint.runtime)
             in
+            let draft_origin =
+              Option.bind host.endpoint.draft_profile ~f:(fun profile ->
+                Studio_named_draft_origin.capture profile client capture plan |> Result.ok)
+            in
             { Remote_copy.host
             ; connection
             ; project_name = Sources.Project.name project.declaration
             ; plan
+            ; draft_origin
             ; still_selected
             })
           ~on_result:(function
@@ -1060,6 +1157,7 @@ let install_copy
     review.plan
     ~name
     ~initial
+    ~draft_origin:review.draft_origin
     ~still_reviewed
     ~on_admitted:(fun id ->
       let host = review.host in

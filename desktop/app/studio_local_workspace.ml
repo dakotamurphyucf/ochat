@@ -6,6 +6,8 @@ module Effect = Bonsai.Effect
 module Files = Studio_local_copy.Files
 module Name_error = Studio_file_edit.Name_error
 module Member = Source.Portable_path
+module Recovery = Studio_draft_recovery
+module Draft_record = Studio_draft_record
 module Saved = Studio_workspace_files.Workspace_saved_capture
 module Copy = Studio_remote_working_copy.Remote_working_copy
 module P = Agent_protocol
@@ -16,10 +18,18 @@ type project =
   ; environment : string option
   }
 
+type draft_authority =
+  { current : unit -> bool
+  ; recheck : Member.t list -> (unit, string) result
+  }
+
 type local_copy =
   { id : int
   ; folder : Studio_local_copy.t
   ; imported : Copy.Provenance.t option
+  ; mutable draft_origin : Studio_draft_recovery.origin option
+  ; mutable draft_authority : draft_authority option
+  ; mutable draft_index : Recovery.t option
   ; mutable directory : Member.t option
   ; mutable members : Files.Entry.t list
   ; mutable busy : bool
@@ -32,6 +42,7 @@ type t =
   { app : App.t
   ; env : Eio_unix.Stdenv.base
   ; documents : Documents.t
+  ; draft_checkpoint : Desktop_draft_checkpoint.t option
   ; file_edits : Studio_file_edit.t
   ; next_id : unit -> int
   ; changed : unit -> unit
@@ -42,10 +53,11 @@ type t =
   ; mutable picker_message : string option
   }
 
-let create app ~env ~documents ~next_id ~changed =
+let create ?draft_checkpoint app ~env ~documents ~next_id ~changed =
   { app
   ; env
   ; documents
+  ; draft_checkpoint
   ; file_edits = Studio_file_edit.create documents ~changed
   ; next_id
   ; changed
@@ -59,6 +71,41 @@ let create app ~env ~documents ~next_id ~changed =
 
 let publish t = t.changed ()
 let file_edits t = t.file_edits
+
+let draft_review_current t =
+  let copies = t.local_copies in
+  let selected = t.local in
+  let origins =
+    List.map copies ~f:(fun copy -> copy, copy.draft_origin, copy.draft_authority)
+  in
+  let backups = Studio_file_edit.draft_backups t.file_edits in
+  fun () ->
+    phys_equal t.local_copies copies
+    && phys_equal t.local selected
+    && phys_equal (Studio_file_edit.draft_backups t.file_edits) backups
+    && List.for_all origins ~f:(fun (copy, origin, authority) ->
+      phys_equal copy.draft_origin origin && phys_equal copy.draft_authority authority)
+;;
+
+let draft_copies t ~readmit =
+  List.map t.local_copies ~f:(fun copy ->
+    let origin ~action (members : Recovery.member list) =
+      match copy.draft_origin, action with
+      | Some Local, _ -> Ok Recovery.Local
+      | Some (Named named), `Discard -> Ok (Recovery.Named named)
+      | Some (Named named), `Keep ->
+        let open Result.Let_syntax in
+        let%bind authority = readmit named in
+        let%map () =
+          authority.recheck (List.map members ~f:(fun member -> member.path))
+        in
+        Recovery.Named named
+      | None, _ -> Error "The original Studio runtime cannot verify this working copy."
+    in
+    ({ id = copy.id; files = Studio_local_copy.files copy.folder; origin }
+     : Studio_draft_quit.copy))
+;;
+
 let selected_local t = Option.filter t.local ~f:(fun _ -> t.visible)
 let local_current t copy = Option.exists (selected_local t) ~f:(phys_equal copy)
 
@@ -162,7 +209,281 @@ let read_local t copy ~f ~on_ok =
         publish t))
 ;;
 
-let pick_local t window =
+let browse t directory =
+  match selected_local t with
+  | None -> Effect.Ignore
+  | Some copy ->
+    (match
+       Option.value_map directory ~default:(Ok None) ~f:(fun text ->
+         Or_error.map (Member.create text) ~f:Option.some)
+     with
+     | Error _ -> Effect.Ignore
+     | Ok directory ->
+       read_local
+         t
+         copy
+         ~f:(fun files -> Files.list_entries files ~directory)
+         ~on_ok:(fun members ->
+           Effect.of_thunk (fun () ->
+             copy.directory <- directory;
+             copy.members <- members;
+             publish t)))
+;;
+
+let report t (copy : local_copy) message =
+  Effect.of_thunk (fun () ->
+    if local_current t copy
+    then (
+      copy.message <- Some message;
+      publish t))
+;;
+
+let open_local_member
+      t
+      (copy : local_copy)
+      ?(placement = Recovery.Editor)
+      member
+      ~on_selected
+  =
+  let directory = copy.directory in
+  let visible () =
+    local_current t copy && Option.equal Member.equal directory copy.directory
+  in
+  let admitted () = List.exists t.local_copies ~f:(phys_equal copy) in
+  let source_current () =
+    Option.for_all copy.draft_authority ~f:(fun authority -> authority.current ())
+  in
+  let selected ~restoring base =
+    let authorized () = admitted () && ((not restoring) || source_current ()) in
+    Documents.open_local t.documents ~copy:copy.id base ~authorized ~still_current:visible
+  in
+  let get_recovery files =
+    match t.draft_checkpoint with
+    | None -> Ok None
+    | Some store -> Recovery.open_folder store files
+  in
+  run_local
+    t
+    copy
+    ~f:(fun files ->
+      let open Result.Let_syntax in
+      let%bind observed =
+        Files.observe files member |> Result.map_error ~f:Studio_file_edit.describe
+      in
+      let draft =
+        match get_recovery files with
+        | Error _ as error -> error
+        | Ok None -> Ok None
+        | Ok (Some folder) ->
+          (match Recovery.origin folder with
+           | None -> Ok None
+           | Some origin
+             when Option.exists copy.draft_origin ~f:(Recovery.equal_origin origin) ->
+             let%bind candidate =
+               Recovery.candidate folder { path = member; placement }
+             in
+             (match candidate with
+              | None -> Ok None
+              | Some candidate ->
+                let%bind () =
+                  match origin, copy.draft_authority with
+                  | Local, _ -> Ok ()
+                  | Named _, Some authority -> authority.recheck [ member ]
+                  | Named _, None ->
+                    Error "Connect to the original Studio runtime to recover this draft."
+                in
+                let%map record =
+                  Recovery.read candidate ~current:(fun () ->
+                    visible () && source_current ())
+                in
+                Some (candidate, record))
+           | Some _ ->
+             Error "Connect to the original Studio runtime to recover this draft.")
+      in
+      Ok (observed, draft))
+    ~on_result:(function
+      | Ok (Ok (observed, Error message)) when visible () ->
+        selected ~restoring:false observed ~on_selected:(fun () -> report t copy message)
+      | Ok (Ok (observed, Ok None)) when visible () ->
+        selected ~restoring:false observed ~on_selected
+      | Ok (Ok (observed, Ok (Some (candidate, record))))
+        when visible () && source_current () ->
+        selected ~restoring:true observed ~on_selected:(fun () ->
+          let open Effect.Let_syntax in
+          match Documents.current t.documents with
+          | None -> Effect.Ignore
+          | Some tab ->
+            let unchanged =
+              Option.exists
+                (Files.Observation.recovery_version observed)
+                ~f:(String.equal (Draft_record.backing record))
+              && String.equal
+                   (Files.Observation.contents observed)
+                   (Draft_record.saved record)
+            in
+            let current () =
+              visible ()
+              && source_current ()
+              && Option.exists (Documents.current t.documents) ~f:(phys_equal tab)
+            in
+            let install record =
+              let recognized =
+                Option.filter (Documents.Tab.local tab) ~f:(fun attached ->
+                  String.equal
+                    (Files.Observation.backing_version attached)
+                    (Files.Observation.backing_version observed))
+              in
+              let%bind installed =
+                match recognized with
+                | None ->
+                  Effect.return
+                    (Error "Reload the changed backing file before restoring this draft.")
+                | Some disk ->
+                  Studio_draft_restore.install
+                    t.documents
+                    tab
+                    ~scope:(Studio_local_copy.scope copy.folder)
+                    ~clock:t.env#mono_clock
+                    ~disk
+                    ~record
+                    ~from_backup:(Recovery.equal_placement placement Backup)
+                    ~authority:
+                      (Option.map copy.draft_authority ~f:(fun _ -> source_current))
+                    candidate
+                    ~current
+              in
+              match installed with
+              | Ok () -> on_selected ()
+              | Error message -> report t copy message
+            in
+            if unchanged && Recovery.equal_placement placement Editor
+            then install record
+            else (
+              match file_target t with
+              | None -> report t copy "The retained draft remains available."
+              | Some target ->
+                let restore () =
+                  run_local
+                    t
+                    copy
+                    ~f:(fun files ->
+                      let open Result.Let_syntax in
+                      let%bind latest =
+                        Files.observe files member
+                        |> Result.map_error ~f:Studio_file_edit.describe
+                      in
+                      if
+                        (not (current ()))
+                        || not
+                             (Option.equal
+                                String.equal
+                                (Files.Observation.recovery_version observed)
+                                (Files.Observation.recovery_version latest))
+                      then
+                        Error
+                          "The backing file changed again. Reopen it to review the \
+                           retained draft."
+                      else (
+                        let%bind () =
+                          match copy.draft_authority with
+                          | None -> Ok ()
+                          | Some authority -> authority.recheck [ member ]
+                        in
+                        Recovery.read candidate ~current))
+                    ~on_result:(function
+                      | Ok (Ok latest) when current () -> install latest
+                      | Ok (Error message) -> report t copy message
+                      | Ok (Ok _) | Error _ ->
+                        report t copy "The retained draft remains available.")
+                in
+                let discard () =
+                  run_local
+                    t
+                    copy
+                    ~f:(fun _ -> Recovery.retire candidate ~current)
+                    ~on_result:(function
+                      | Ok (Ok ()) ->
+                        report t copy "The retained Studio draft was discarded."
+                      | Ok (Error message) -> report t copy message
+                      | Error _ -> report t copy "The retained draft remains available.")
+                in
+                Effect.of_thunk (fun () ->
+                  Studio_file_edit.review_retained
+                    t.file_edits
+                    target
+                    ~draft:
+                      (Draft_record.draft record |> Gpuio.Editor_document.Contents.text)
+                    ~still_current:current
+                    ~restore
+                    ~discard)))
+      | Ok (Ok _) -> Effect.Ignore
+      | Ok (Error message) -> report t copy message
+      | Error _ -> report t copy "The working-copy request was interrupted.")
+;;
+
+let load_opened_folder t (copy : local_copy) ~readmit =
+  run_local
+    t
+    copy
+    ~f:(fun files ->
+      let checkpoint =
+        match t.draft_checkpoint with
+        | None -> Ok None
+        | Some store -> Recovery.open_folder store files
+      in
+      let open Result.Let_syntax in
+      let checkpoint =
+        let%bind folder = checkpoint in
+        match Option.bind folder ~f:Recovery.origin with
+        | None | Some Local -> Ok (folder, None)
+        | Some (Named original) ->
+          let%map authority = readmit original in
+          folder, Some (original, authority)
+      in
+      let initial =
+        Result.ok checkpoint
+        |> Option.bind ~f:(fun (folder, _) -> Option.bind folder ~f:Recovery.initial)
+      in
+      let directory =
+        Option.bind initial ~f:(fun (member : Recovery.member) ->
+          Member.to_string member.path
+          |> String.rsplit2 ~on:'/'
+          |> Option.bind ~f:(fun (parent, _) -> Member.create parent |> Result.ok))
+      in
+      let listing = Files.list_entries files ~directory in
+      checkpoint, initial, directory, listing)
+    ~on_result:(function
+      | Ok (checkpoint, initial, directory, Ok members) when local_current t copy ->
+        let open Effect.Let_syntax in
+        let%bind () =
+          Effect.of_thunk (fun () ->
+            (match checkpoint with
+             | Ok (index, Some (original, authority)) ->
+               copy.draft_index <- index;
+               copy.draft_origin <- Some (Named original);
+               copy.draft_authority <- Some authority
+             | Ok (index, None) -> copy.draft_index <- index
+             | Error _ -> ());
+            copy.directory <- directory;
+            copy.members <- members;
+            publish t)
+        in
+        (match checkpoint, initial with
+         | Error message, _ -> report t copy message
+         | Ok _, None -> Effect.Ignore
+         | Ok _, Some member ->
+           open_local_member
+             t
+             copy
+             member.path
+             ~placement:member.placement
+             ~on_selected:(fun () -> Effect.Ignore))
+      | Ok (_, _, _, Error error) -> report t copy (Studio_file_edit.describe error)
+      | Ok _ -> Effect.Ignore
+      | Error _ -> report t copy "The working-copy request was interrupted.")
+;;
+
+let pick_local t window ~readmit =
   let open Effect.Let_syntax in
   let%bind attempt =
     Effect.of_thunk (fun () ->
@@ -217,6 +538,8 @@ let pick_local t window =
                 with
                 | Some copy ->
                   activate_local t copy;
+                  if not copy.busy
+                  then Effect.Expert.handle (load_opened_folder t copy ~readmit);
                   false
                 | None when List.length t.local_copies >= 8 ->
                   t.picker_message
@@ -228,6 +551,9 @@ let pick_local t window =
                     { id = t.next_id ()
                     ; folder
                     ; imported = None
+                    ; draft_origin = Some Local
+                    ; draft_authority = None
+                    ; draft_index = None
                     ; directory = None
                     ; members = []
                     ; busy = false
@@ -238,58 +564,27 @@ let pick_local t window =
                   in
                   t.local_copies <- copy :: t.local_copies;
                   activate_local t copy;
-                  Effect.Expert.handle
-                    (read_local
-                       t
-                       copy
-                       ~f:(fun files -> Files.list_entries files ~directory:None)
-                       ~on_ok:(fun members ->
-                         Effect.of_thunk (fun () ->
-                           copy.members <- members;
-                           publish t)));
+                  Effect.Expert.handle (load_opened_folder t copy ~readmit);
                   true))
         | Ok None | Error Closed -> t.picker <- None
         | Ok (Some _) | Error _ -> failed ()))
 ;;
 
-let browse t directory =
-  match selected_local t with
-  | None -> Effect.Ignore
-  | Some copy ->
-    (match
-       Option.value_map directory ~default:(Ok None) ~f:(fun text ->
-         Or_error.map (Member.create text) ~f:Option.some)
-     with
-     | Error _ -> Effect.Ignore
-     | Ok directory ->
-       read_local
-         t
-         copy
-         ~f:(fun files -> Files.list_entries files ~directory)
-         ~on_ok:(fun members ->
-           Effect.of_thunk (fun () ->
-             copy.directory <- directory;
-             copy.members <- members;
-             publish t)))
+let backed_up_candidate t =
+  let open Option.Let_syntax in
+  let%bind copy = selected_local t in
+  let%bind index = copy.draft_index in
+  let%bind tab = Documents.current t.documents in
+  let%bind observed = Documents.Tab.local tab in
+  let path = Files.Observation.member observed in
+  Option.some_if (Recovery.has_candidate index { path; placement = Backup }) (copy, path)
 ;;
 
-let open_local_member t (copy : local_copy) member ~on_selected =
-  let directory = copy.directory in
-  let visible () =
-    local_current t copy && Option.equal Member.equal directory copy.directory
-  in
-  read_local
-    t
-    copy
-    ~f:(fun files -> Files.observe files member)
-    ~on_ok:(fun observed ->
-      Documents.open_local
-        t.documents
-        ~copy:copy.id
-        observed
-        ~authorized:(fun () -> List.exists t.local_copies ~f:(phys_equal copy))
-        ~still_current:visible
-        ~on_selected)
+let has_retained_backup t = Option.is_some (backed_up_candidate t)
+
+let review_retained_backup t =
+  Option.value_map (backed_up_candidate t) ~default:Effect.Ignore ~f:(fun (copy, path) ->
+    open_local_member t copy path ~placement:Backup ~on_selected:(fun () -> Effect.Ignore))
 ;;
 
 let has_source_member (copy : local_copy) member =
@@ -368,6 +663,7 @@ let install_copy
       plan
       ~name
       ~initial
+      ~draft_origin
       ~still_reviewed
       ~on_admitted
       ~on_selected
@@ -427,6 +723,10 @@ let install_copy
               { id = t.next_id ()
               ; folder
               ; imported = Some provenance
+              ; draft_origin =
+                  Option.map draft_origin ~f:(fun original -> Recovery.Named original)
+              ; draft_authority = None
+              ; draft_index = None
               ; directory
               ; members = []
               ; busy = false

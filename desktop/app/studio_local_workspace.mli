@@ -7,13 +7,26 @@ module Saved = Studio_workspace_files.Workspace_saved_capture
 
 type t
 
+type draft_authority =
+  { current : unit -> bool
+  ; recheck : Source.Portable_path.t list -> (unit, string) result
+  }
+
 val create
-  :  Gpuio_eio.App.t
+  :  ?draft_checkpoint:Desktop_draft_checkpoint.t
+  -> Gpuio_eio.App.t
   -> env:Eio_unix.Stdenv.base
   -> documents:Documents.t
   -> next_id:(unit -> int)
   -> changed:(unit -> unit)
   -> t
+
+val draft_review_current : t -> unit -> bool
+
+val draft_copies
+  :  t
+  -> readmit:(Studio_draft_recovery.named -> (draft_authority, string) result)
+  -> Studio_draft_quit.copy list
 
 val file_edits : t -> Studio_file_edit.t
 val file_target : t -> Studio_file_edit.target option
@@ -22,8 +35,16 @@ val restore_selection : t -> unit
 val deactivate : t -> unit
 val cancel_picker : t -> unit
 val set_visible : t -> visible:bool -> changed_route:bool -> unit
-val pick_local : t -> Gpuio_eio.App.Window.t -> unit Bonsai.Effect.t
+
+val pick_local
+  :  t
+  -> Gpuio_eio.App.Window.t
+  -> readmit:(Studio_draft_recovery.named -> (draft_authority, string) result)
+  -> unit Bonsai.Effect.t
+
 val select_local : t -> int -> unit Bonsai.Effect.t
+val has_retained_backup : t -> bool
+val review_retained_backup : t -> unit Bonsai.Effect.t
 val browse : t -> string option -> unit Bonsai.Effect.t
 
 val open_member
@@ -58,6 +79,7 @@ val install_copy
   -> Studio_remote_working_copy.Remote_working_copy.plan
   -> name:Studio_local_copy.Files.Copy_name.t
   -> initial:Source.Portable_path.t
+  -> draft_origin:Studio_draft_recovery.named option
   -> still_reviewed:(unit -> bool)
   -> on_admitted:(int -> unit)
   -> on_selected:(unit -> unit Bonsai.Effect.t)

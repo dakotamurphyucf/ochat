@@ -238,6 +238,27 @@ let revalidate_inventory t =
   else Error changed
 ;;
 
+let inventory_fingerprint t =
+  List.map t.inventory ~f:A.Source.to_json
+  |> (fun sources -> Jsonaf.to_string (`Array sources))
+  |> Chatml_source.Digest.of_contents ~checkpoint:Eio.Fiber.check
+;;
+
+let verify_member t member =
+  let open Result.Let_syntax in
+  let%bind source =
+    List.Assoc.find t.members member ~equal:Path.equal |> Result.of_option ~error:changed
+  in
+  let%bind () =
+    current
+      t.workspace
+      t.provenance.capture
+      ~still_selected:t.still_selected
+      ~authorize:t.authorize
+  in
+  read_exact t.workspace t.capture source |> Result.map ~f:ignore
+;;
+
 type error =
   | Remote of P.Error.t
   | Local of Files.Error.t
