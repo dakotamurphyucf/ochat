@@ -451,6 +451,67 @@ let current_metadata_schema_version = 1
 let data_root t = t.root
 let server_id t = t.server_id
 
+module Authoring_root_recovery = struct
+  type store = t
+
+  type t =
+    { store : store
+    ; directory : [ `Close | Eio.Fs.dir_ty ] Eio.Path.t
+    ; key : Authoring_root_recovery_key.t
+    }
+
+  let unavailable = Store_error.Corrupt "authoring root recovery requires the live Store"
+
+  let matches store held =
+    let path = Eio.Path.(Eio.Stdenv.fs store.env / Data_root.path store.root) in
+    try
+      let original = Eio.Path.stat ~follow:true Eio.Path.(held / ".") in
+      let current = Eio.Path.stat ~follow:true path in
+      Int64.equal original.dev current.dev
+      && Int64.equal original.ino current.ino
+      && (not store.closed)
+      && Lock.matches_directory store.daemon_lock held
+    with
+    | Eio.Io _ -> false
+  ;;
+
+  let create store ~sw =
+    let path = Eio.Path.(Eio.Stdenv.fs store.env / Data_root.path store.root) in
+    let opened =
+      try Ok (Eio.Path.open_dir ~sw path) with
+      | Eio.Io _ -> Error unavailable
+    in
+    let open Result.Let_syntax in
+    let%bind directory = opened in
+    let retained = ref false in
+    Exn.protect
+      ~finally:(fun () -> if not !retained then Eio.Resource.close (fst directory))
+      ~f:(fun () ->
+        let%bind () = if matches store directory then Ok () else Error unavailable in
+        let%bind key =
+          Authoring_root_recovery_key.load_or_create (directory :> Eio.Fs.dir_ty Eio.Path.t)
+        in
+        if matches store directory
+        then (
+          retained := true;
+          Ok { store; directory; key })
+        else Error unavailable)
+  ;;
+
+  let bind t ~credential ~configured_root ~directory =
+    if matches t.store t.directory
+    then
+      Some
+        (Authoring_root_recovery_key.bind
+           t.key
+           ~server_id:(server_id t.store)
+           ~credential
+           ~configured_root
+           ~directory)
+    else None
+  ;;
+end
+
 let protected_approval_identity
       t
       ~session_id

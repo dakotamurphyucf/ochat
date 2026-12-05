@@ -11,12 +11,26 @@ let ok = function
   | Error failure -> raise_s [%sexp (failure : P.Error.t)]
 ;;
 
-let with_daemon
-      ?(options = { S.Daemon.default_options with startup_mode = Operator_only })
-      ?(prepare_options = fun ~env:_ options -> options)
-      ?(configure = fun ~env:_ ~root:_ config -> config)
-      f
-  =
+let with_started_daemon ~env ~root ~config ~options f =
+  Eio.Switch.run (fun sw ->
+    let daemon =
+      S.Daemon.start
+        ~sw
+        ~env
+        ~config
+        ~tool_dir:root
+        ~home:root
+        ~process_start_identity:None
+        ~options
+        ()
+      |> ok
+    in
+    Fun.protect
+      ~finally:(fun () -> S.Daemon.shutdown daemon |> ok)
+      (fun () -> f sw daemon))
+;;
+
+let with_fixture_directory f =
   Eio_main.run (fun env ->
     let root =
       Filename.concat "/tmp" ("ochat-ai-" ^ P.Id.Transaction.(create () |> to_string))
@@ -26,33 +40,25 @@ let with_daemon
     Exn.protect
       ~finally:(fun () -> Eio.Path.rmtree ~missing_ok:true path)
       ~f:(fun () ->
+        let prompt = Filename.concat root "prompt.chatmd" in
         Eio.Path.save
           ~create:(`Exclusive 0o600)
-          Eio.Path.(path / "prompt.chatmd")
+          Eio.Path.(Eio.Stdenv.fs env / prompt)
           "<developer>Authoring installation fixture.</developer>";
-        Eio.Switch.run (fun sw ->
-          let config =
-            Agent_server_test_support.config
-              root
-              root
-              (Filename.concat root "prompt.chatmd")
-            |> configure ~env ~root
-          in
-          let daemon =
-            S.Daemon.start
-              ~sw
-              ~env
-              ~config
-              ~tool_dir:root
-              ~home:root
-              ~process_start_identity:None
-              ~options:(prepare_options ~env options)
-              ()
-            |> ok
-          in
-          Fun.protect
-            ~finally:(fun () -> S.Daemon.shutdown daemon |> ok)
-            (fun () -> f env sw root daemon))))
+        f env root (Agent_server_test_support.config root root prompt)))
+;;
+
+let with_daemon
+      ?(options = { S.Daemon.default_options with startup_mode = Operator_only })
+      ?(prepare_options = fun ~env:_ options -> options)
+      ?(configure = fun ~env:_ ~root:_ config -> config)
+      f
+  =
+  with_fixture_directory (fun env root config ->
+    let config = configure ~env ~root config in
+    let options = prepare_options ~env options in
+    with_started_daemon ~env ~root ~config ~options (fun sw daemon ->
+      f env sw root daemon))
 ;;
 
 let connect ?actor daemon =
@@ -1852,4 +1858,154 @@ let%expect_test "configured native grants reject an explicitly disabled authorin
           S.Daemon.shutdown daemon |> ok)));
   print_endline "configured grant conflicts and failed-start cleanup: typed";
   [%expect {| configured grant conflicts and failed-start cleanup: typed |}]
+;;
+
+let%expect_test "named root recovery compares fresh admitted roots across daemon restarts"
+  =
+  with_fixture_directory (fun env root config ->
+    let module A = P.Authoring in
+    let principal = Agent_server_test_support.principal () in
+    let other = Agent_server_test_support.principal_with_id "pri_authoring_other" in
+    let source = Filename.concat root "source" in
+    let path = Eio.Path.(Eio.Stdenv.fs env / source) in
+    Eio.Path.mkdir ~perm:0o700 path;
+    let configure grants =
+      let read_grants =
+        List.map grants ~f:(fun (principal : P.Principal.t) ->
+          S.Authoring_project_access_configuration.Read_grant.
+            { root = source
+            ; principal_id = principal.id
+            ; authentication_kind = "http.static_bearer"
+            })
+      in
+      { config with
+        server =
+          { config.server with
+            project_sources =
+              Some
+                S.Project_source_configuration.{ external_roots = [ source ]; git = None }
+          ; authoring_project_access = Some { read_grants; selections = [] }
+          }
+      }
+    in
+    let options = { S.Daemon.default_options with startup_mode = Operator_only } in
+    let run config f = with_started_daemon ~env ~root ~config ~options f in
+    let with_http sw daemon principal ~recovery f =
+      let connection =
+        Agent_server_wire_fixture.http_connector ~sw ~env ~daemon ~root ~principal ()
+      in
+      Fun.protect
+        ~finally:(fun () -> Agent_client.Connection.close connection)
+        (fun () ->
+           let requested =
+             A.Features.core :: (if recovery then [ A.Features.root_recovery ] else [])
+           in
+           let selected = initialize connection requested in
+           let client = Agent_client.Authoring.create connection |> ok in
+           f connection selected client)
+    in
+    let roots client = (Agent_client.Authoring.roots client |> ok).roots in
+    let one_root client = (List.hd_exn (roots client)).id in
+    let binding client root =
+      Agent_client.Authoring.root_recovery_binding client ~root |> ok
+    in
+    let both = configure [ principal; other ] in
+    let original, original_binding, server_id =
+      run both (fun sw daemon ->
+        with_http sw daemon principal ~recovery:false (fun connection _ client ->
+          let root = one_root client in
+          let request = A.Source_read.Root_recovery.Request.create ~root in
+          assert (Result.is_error (authoring connection (Root_recovery request))));
+        with_http sw daemon principal ~recovery:true (fun _ selected client ->
+          let root = one_root client in
+          assert (Agent_client.Authoring.feature_selected client A.Features.root_recovery);
+          root, binding client root, selected.server_id))
+    in
+    run both (fun sw daemon ->
+      with_http sw daemon principal ~recovery:true (fun _ selected client ->
+        let fresh = one_root client in
+        assert (P.Id.Server.equal selected.server_id server_id);
+        assert (not (P.Id.Authoring_root.equal original fresh));
+        assert (
+          Result.is_error
+            (Agent_client.Authoring.root_recovery_binding client ~root:original));
+        assert (
+          Option.equal Chatml_source.Digest.equal (binding client fresh) original_binding));
+      let original = original_binding in
+      let different principal =
+        with_http sw daemon principal ~recovery:true (fun _ _ client ->
+          let observed = binding client (one_root client) in
+          Option.iter original ~f:(fun original ->
+            assert (
+              Option.exists observed ~f:(fun current ->
+                not (Chatml_source.Digest.equal original current)))))
+      in
+      different other;
+      let scope_changed =
+        P.Principal.create
+          ~id:principal.id
+          ~authentication_kind:principal.authentication_kind
+          ~scopes:P.Scope.Set.empty
+          ~attributes:principal.attributes
+        |> ok
+      in
+      different scope_changed);
+    run both (fun sw daemon ->
+      let module Issuer = Agent_store.Session_store.Authoring_root_recovery in
+      let issuer =
+        match Issuer.create (S.Daemon.store daemon) ~sw with
+        | Ok issuer -> issuer
+        | Error failure -> raise_s [%sexp (failure : Agent_store.Store_error.t)]
+      in
+      let local_binding () =
+        Issuer.bind
+          issuer
+          ~credential:
+            (Chatml_source.Digest.of_contents "synthetic-account" ~checkpoint:ignore)
+          ~configured_root:source
+          ~directory:"synthetic-descriptor"
+      in
+      let before = Option.value_exn (local_binding ()) in
+      with_http sw daemon principal ~recovery:true (fun _ _ client ->
+        let root_id = one_root client in
+        let data = Eio.Path.(Eio.Stdenv.fs env / root / "data") in
+        let moved = Eio.Path.(Eio.Stdenv.fs env / root / "original-data") in
+        Eio.Path.rename data moved;
+        Exn.protect
+          ~finally:(fun () ->
+            Eio.Path.rmdir data;
+            Eio.Path.rename moved data)
+          ~f:(fun () ->
+            Eio.Path.mkdir ~perm:0o700 data;
+            assert (Option.is_none (local_binding ()));
+            match Agent_client.Authoring.root_recovery_binding client ~root:root_id with
+            | Ok None -> ()
+            | Error failure when P.Error.equal_code failure.code Persistence_error -> ()
+            | Error failure -> raise_s [%sexp (failure : P.Error.t)]
+            | Ok (Some _) -> failwith "replacement Store issued a root binding"));
+      assert (Option.exists (local_binding ()) ~f:(Chatml_source.Digest.equal before)));
+    run (configure [ other ]) (fun sw daemon ->
+      with_http sw daemon principal ~recovery:true (fun _ _ client ->
+        assert (List.is_empty (roots client))));
+    Eio.Path.rename path Eio.Path.(Eio.Stdenv.fs env / root / "old-source");
+    Eio.Path.mkdir ~perm:0o700 path;
+    run both (fun sw daemon ->
+      with_http sw daemon principal ~recovery:true (fun _ _ client ->
+        let replacement = binding client (one_root client) in
+        Option.iter original_binding ~f:(fun original ->
+          assert (
+            Option.exists replacement ~f:(fun current ->
+              not (Chatml_source.Digest.equal original current))))));
+    Eio.Path.save
+      ~create:(`Or_truncate 0o600)
+      Eio.Path.(
+        Eio.Stdenv.fs env / root / "data" / "indexes" / "authoring-root-recovery-key.v1")
+      "invalid test key";
+    run both (fun sw daemon ->
+      with_http sw daemon principal ~recovery:true (fun _ _ client ->
+        ignore (one_root client : P.Id.Authoring_root.t);
+        assert (
+          not (Agent_client.Authoring.feature_selected client A.Features.root_recovery)))));
+  print_endline "fresh roots, exact host and identity, grant and replacement, damaged key";
+  [%expect {| fresh roots, exact host and identity, grant and replacement, damaged key |}]
 ;;

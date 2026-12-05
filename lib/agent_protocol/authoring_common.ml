@@ -7,6 +7,7 @@ let str value = `String value
 
 module Features = struct
   let core = "authoring.core.v1"
+  let root_recovery = "authoring.root_recovery.v1"
   let bundle = "authoring.bundle.v1"
   let semantic = "authoring.semantic.v1"
   let binding_navigation = "authoring.binding_navigation.v1"
@@ -39,6 +40,7 @@ module Method = struct
   type t =
     | Capabilities
     | Roots
+    | Root_recovery
     | Host_list
     | Host_read
     | Context_open
@@ -64,6 +66,7 @@ module Method = struct
   let to_string = function
     | Capabilities -> "authoring.capabilities"
     | Roots -> "authoring.roots"
+    | Root_recovery -> "authoring.root.recovery"
     | Host_list -> "authoring.host.list"
     | Host_read -> "authoring.host.read"
     | Context_open -> "authoring.context.open"
@@ -89,6 +92,7 @@ module Method = struct
   let all =
     [ Capabilities
     ; Roots
+    ; Root_recovery
     ; Host_list
     ; Host_read
     ; Context_open

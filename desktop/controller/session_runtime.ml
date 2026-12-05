@@ -280,6 +280,7 @@ let connect_with_features t ~features ~max_inbound_event_bytes =
 
 let authoring_features =
   [ P.Authoring.Features.core
+  ; P.Authoring.Features.root_recovery
   ; P.Authoring.Features.semantic
   ; P.Authoring.Features.lexical
   ; P.Authoring.Features.assistance

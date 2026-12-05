@@ -98,4 +98,6 @@ end
 
 (** fstat of a retained directory; exact device/inode bits. No new resource.
     Result allocation only with runtime lock held, not errno conversion of OOM. *)
+val recovery_identity : Descriptor.t -> string option
+
 val observe_directory : Descriptor.t -> (Directory_identity.t, Code.t) Result.t

@@ -195,6 +195,7 @@ let handle_bundle ?script_selection t ~actor ~connection request =
         Authoring_context_owner.checked_response t (W.Response.Bundle_status response))
     | W.Request.Capabilities
     | Roots
+    | Root_recovery _
     | Host_list _
     | Host_read _
     | Context_open _

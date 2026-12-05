@@ -185,6 +185,17 @@ val roots
   -> checkpoint:(unit -> unit)
   -> (Root.t list, Error.t) Result.t
 
+(** Corroborate a currently authorized root with a fresh observation of its
+    configured directory. The private issuer is not read authorization. *)
+val root_recovery_binding
+  :  t
+  -> fs:Eio.Fs.dir_ty Eio.Path.t
+  -> issuer:Agent_store.Session_store.Authoring_root_recovery.t
+  -> actor:Operator_authorization.t
+  -> root:Root.t
+  -> checkpoint:(unit -> unit)
+  -> (Chatml_source.Digest.t option, Error.t) Result.t
+
 (** Nonyielding final read-grant comparison for a previously issued root.
     It checks the physical host issuer and both original/current actors using
     the same current read policy as root operations. It is not a native read or
