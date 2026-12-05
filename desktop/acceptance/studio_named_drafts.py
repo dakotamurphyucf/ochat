@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 from threading import Lock
+from time import monotonic
 
 from authoring_fixture import Candidate, HOST, NAME, PRINCIPAL, SessionPins, profile_identity
 from authoring_stages import assert_known_pin
@@ -20,7 +21,8 @@ from qualification import BINARY, REPO, check_host, digest, extract, write_json
 import runtime_hosts
 from send_receipt_relay import SEND, fault_link
 import session
-from smoke import COMMAND, KEY_Q, TITLE, deny_profile, find, wait, window_dimensions
+from smoke import (AxEnabledUnavailable, COMMAND, KEY_Q, TITLE, deny_profile, enabled, find,
+                   retry_missing_ax_enabled, verify_focus, wait, window_dimensions)
 import studio_files as files
 import studio_publication as publication
 import studio_workspace as studio
@@ -34,6 +36,18 @@ WORK_METHODS = (SEND, "developer.submit", publication.BEGIN, publication.CHUNK, 
 SAVED = publication.UTILITY_BYTES.decode("utf-8")
 DRAFT = SAVED + f"(* π and 🎛: {DRAFT_MARKER} {SELECTED} *)\n"
 SOURCE_REQUIRES_ORIGINAL = "Connect to the original Studio runtime to recover this draft."
+FAILURE_CONTROLS = {
+    ("AXHeading", "Session overview"), ("AXHeading", "Runtime hosts"),
+    ("AXHeading", "Studio"), ("AXHeading", "No source file open"),
+    ("AXStaticText", "No runtime connected"), ("AXStaticText", "Quit with unsaved drafts?"),
+    *(("AXButton", label) for label in (
+        "Toggle sidebar", "Runtime hosts", "Connect This Mac", "Pair runtime", "New session",
+        "Review pairing", "Confirm pairing", "Review connection", "Reconnect", "Close",
+        "File actions", "Open working copy…", "Browse source roots", "Keep OChat open",
+        "Keep drafts and quit", session.DISCARD_DRAFTS_AND_QUIT,
+    )),
+    (studio.ROLE, studio.EDITOR),
+}
 
 
 class Wire:
@@ -209,6 +223,54 @@ def quit_app(mac, child, *, choice=None, on_review=None):
     assert child.wait(timeout=20) == 0, "Studio did not exit normally"
 
 
+def await_fresh_workbench(mac, child):
+    # A correctly sized window can appear before the initial route is usable.
+    # This fresh regular window starts with a docked sidebar and no local runtime.
+    with retry_missing_ax_enabled():
+        wait(lambda: find(mac, "Session overview", "AXHeading")
+             and session.enabled_button(mac, "Connect This Mac")
+             and session.enabled_button(mac, "Runtime hosts"),
+             "the fresh Sessions page with its docked Runtime hosts action", child)
+
+
+def failure_ax(mac, child):
+    """Read a bounded set of named controls from the owned fixture window."""
+    report = {"pid": child.pid, "windowTitle": TITLE, "controls": []}
+    assert mac.pid == child.pid
+    with session.retained(mac, mac.window(TITLE)) as window:
+        report["windowPresent"] = bool(window)
+        if not window:
+            return report
+        deadline = monotonic() + 2
+        remaining = 180
+        report["truncated"] = False
+
+        def visit(node):
+            nonlocal remaining
+            if remaining == 0 or monotonic() >= deadline:
+                report["truncated"] = True
+                return
+            remaining -= 1
+            (role, title, description, value), children = mac.node_values(node)
+            try:
+                label = next((text for text in (title, description, value)
+                              if (role, text) in FAILURE_CONTROLS), None)
+                if label is not None:
+                    row = {"role": role, "label": label, "focused": verify_focus(mac, node)}
+                    if role == "AXButton":
+                        with suppress(AxEnabledUnavailable):
+                            row["enabled"] = enabled(mac, node)
+                    report["controls"].append(row)
+                for child_node in children:
+                    visit(child_node)
+            finally:
+                for child_node in children:
+                    mac.release(child_node)
+
+        visit(window)
+    return report
+
+
 def drive(binary, path, candidate, scripts):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -247,9 +309,18 @@ def drive(binary, path, candidate, scripts):
             mac.set(mac.app, "AXFrontmost", mac.true)
             yield mac, child
         except Exception:
+            report = {"pid": child.pid, "windowTitle": TITLE, "appExit": child.poll()}
             if mac is not None and child.poll() is None:
-                with suppress(Exception):
+                try:
+                    report.update(failure_ax(mac, child))
+                except Exception as error:
+                    report["axError"] = type(error).__name__
+                try:
                     capture(phase + "-failure", mac)
+                except Exception as error:
+                    report["captureError"] = type(error).__name__
+            with suppress(Exception):
+                write_json(path / (phase + "-failure-ax.json"), report)
             raise
         finally:
             session.stop_owned(child)
@@ -270,6 +341,7 @@ def drive(binary, path, candidate, scripts):
             with fault_link(lambda: target, faults=wire) as (stable_endpoint, _):
                 write_credential(credential, TOKEN)
                 with launch("keep") as (mac, child):
+                    await_fresh_workbench(mac, child)
                     publication.create_named_session(mac, child, credential, stable_endpoint,
                                                      host=HOST, name=NAME)
                     approval = wait(lambda: profile_identity(home, server, stable_endpoint),
