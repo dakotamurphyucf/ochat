@@ -101,8 +101,10 @@ should happen to your drafts:
 
 - **Keep drafts and quit** saves eligible drafts privately on this Mac. Use
   this when you want to finish a message or file edit after restarting OChat.
-- **Discard drafts and quit** removes the drafts in the review, including
-  their previously kept copies.
+- **Discard drafts and quit** drops the unsent messages and file edits in the
+  review. It also removes matching saved drafts you previously restored.
+  Saved drafts you could not reopen, or that were replaced since you restored
+  them, remain available when you have access to the original work.
 - **Keep OChat open** returns to your work. In Studio, choose **Save** when
   you want to write your edits to the working copy itself.
 

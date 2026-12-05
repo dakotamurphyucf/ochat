@@ -60,6 +60,10 @@ module Entry : sig
   val set_bookmark : t -> bookmark option -> unit
   val restored : t -> bool
 
+  (** Exact predecessor of a delivered body, including after an edit.
+      Observing a stored revision alone does not claim it. *)
+  val restored_revision : t -> Desktop_draft_checkpoint.revision option
+
   (** A previously restored body became empty and its predecessor still needs a
       reviewed Quit decision. Merely observing a revision does not adopt it. *)
   val has_cleared_restored_draft : t -> bool

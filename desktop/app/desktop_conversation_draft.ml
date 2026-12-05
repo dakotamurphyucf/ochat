@@ -229,6 +229,19 @@ type plan =
 let changes t = t.changes
 let still_current t = t.still_current
 
+let discard_for_quit store entry (owner : Entry.authority) =
+  (* Explicit Discard needs no live runtime. Retire only a predecessor delivered
+     to this editor, or fence an absent record against stale Quit reviews. *)
+  let restored = Entry.restored_revision entry in
+  match Checkpoint.observe store owner.key with
+  | Ok None -> Ok (Some (Checkpoint.Discard { key = owner.key; previous = None }))
+  | Ok (Some revision as previous)
+    when Option.exists restored ~f:(Checkpoint.equal_revision revision) ->
+    Ok (Some (Checkpoint.Discard { key = owner.key; previous }))
+  | Ok (Some _) -> Ok None
+  | Error _ -> Error unavailable
+;;
+
 let plan_quit drafts store ~keep =
   let open Result.Let_syntax in
   let entries = Desktop_drafts.entries drafts in
@@ -249,6 +262,9 @@ let plan_quit drafts store ~keep =
            match Entry.authority entry, Entry.checkpoint entry with
            | None, _ ->
              if keep && not (String.is_empty text) then Error unavailable else Ok None
+           | Some owner, _ when not keep ->
+             let%map change = discard_for_quit store entry owner in
+             Option.map change ~f:(fun change -> change, Fn.const true)
            | Some owner, checkpoint ->
              let previous () =
                match checkpoint with
@@ -270,12 +286,12 @@ let plan_quit drafts store ~keep =
                then Error unavailable
                else (
                  let%bind previous = previous () in
-                 if not (keep && unsent)
+                 if not unsent
                  then
                    Ok
-                     (Option.some_if
-                        (unsent || Option.is_some previous)
-                        (Checkpoint.Discard { key = owner.key; previous }, owner, false))
+                     (Option.map previous ~f:(fun revision ->
+                        ( Checkpoint.Discard { key = owner.key; previous = Some revision }
+                        , owner.current )))
                  else (
                    let%bind selection =
                      Entry.selection entry |> Result.of_option ~error:unavailable
@@ -292,7 +308,8 @@ let plan_quit drafts store ~keep =
                      |> Result.map_error ~f:(fun _ -> unavailable)
                    in
                    Some
-                     (Checkpoint.Keep { key = owner.key; previous; contents }, owner, true)))
+                     ( Checkpoint.Keep { key = owner.key; previous; contents }
+                     , fun () -> owner.current () && owner.unsent () )))
              in
              change)))
   in
@@ -301,10 +318,9 @@ let plan_quit drafts store ~keep =
   let still_current () =
     List.equal phys_equal entries (Desktop_drafts.entries drafts)
     && List.for_all stable ~f:(fun same -> same ())
-    && List.for_all prepared ~f:(fun (_, owner, keep) ->
-      owner.current () && ((not keep) || owner.unsent ()))
+    && List.for_all prepared ~f:(fun (_, current) -> current ())
   in
   if still_current ()
-  then Ok { changes = List.map prepared ~f:(fun (change, _, _) -> change); still_current }
+  then Ok { changes = List.map prepared ~f:fst; still_current }
   else Error unavailable
 ;;

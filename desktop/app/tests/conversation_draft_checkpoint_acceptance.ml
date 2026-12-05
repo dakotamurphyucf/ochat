@@ -142,7 +142,7 @@ let run env home =
   let draft_allowed = ref true in
   let current () = !draft_allowed in
   let drafts = Drafts.create () in
-  let admit drafts ~key ~reference ~origin ~unsent =
+  let admit ?(current = current) drafts ~key ~reference ~origin ~unsent =
     admit drafts ~key ~reference ~principal ~origin ~current ~check:current ~unsent
   in
   let embedded_origin = Desktop_session_pool.Origin.embedded in
@@ -192,11 +192,14 @@ let run env home =
   Entry.update discarded_entry (snapshot 1L directed);
   let older = Draft.plan_quit discarded (store ()) ~keep:true |> ok in
   let review = Store.review (store ()) |> ok in
+  draft_allowed := false;
+  assert (Result.is_error (Draft.plan_quit discarded (store ()) ~keep:true));
   let decision = Draft.plan_quit discarded (store ()) ~keep:false |> ok in
   (match Draft.changes decision with
    | [ Discard { key; previous = None } ] -> assert (Store.Key.equal key b)
    | _ -> failwith "discard did not fence an older review of an absent draft");
   apply decision;
+  draft_allowed := true;
   (match
      Store.apply
        ~review
@@ -240,6 +243,46 @@ let run env home =
     restore entry payload;
     entry, load
   in
+  let mixed = Drafts.create () in
+  let inactive, inactive_owner =
+    admit mixed ~key:a ~reference:first ~origin:embedded_origin ~unsent:yes
+  in
+  let checkpoint, payload =
+    Draft.load (store ()) inactive_owner inactive ~still_mounted:mounted |> Option.value_exn
+  in
+  Entry.set_checkpoint inactive checkpoint;
+  restore inactive (Option.value_exn payload);
+  let active, _ =
+    admit mixed ~key:named ~reference:first ~origin:named_origin ~current:yes ~unsent:yes
+  in
+  let unopened = Store.observe (store ()) named |> ok in
+  Entry.set_checkpoint active (Known unopened);
+  Entry.update active (snapshot ~text:"volatile edit" 1L (selection ~anchor:0 ~head:0));
+  let previous = Entry.restored_revision inactive in
+  let review = Store.review (store ()) |> ok in
+  draft_allowed := false;
+  let discard = Draft.plan_quit mixed (store ()) ~keep:false |> ok in
+  (match Draft.changes discard with
+   | [ Discard { key; previous = revision } ] ->
+     assert (Store.Key.equal key a);
+     assert (Option.equal Store.equal_revision previous revision)
+   | _ -> failwith "Discard must retire only the delivered predecessor");
+  let contents = Store.read (store ()) a (Option.value_exn previous) |> ok in
+  Store.apply ~review (store ()) [ Keep { key = a; previous; contents } ] ~still_current:yes
+  |> ok;
+  (match
+     Store.apply ~review (store ()) (Draft.changes discard)
+       ~still_current:(Draft.still_current discard)
+   with
+   | Error Changed -> ()
+   | _ -> failwith "Discard must respect a concurrent predecessor replacement");
+  let replacement = Store.observe (store ()) a |> ok in
+  assert (Option.is_some replacement);
+  assert (not (Option.equal Store.equal_revision previous replacement));
+  apply (Draft.plan_quit mixed (store ()) ~keep:false |> ok);
+  assert (Option.equal Store.equal_revision replacement (Store.observe (store ()) a |> ok));
+  assert (Option.equal Store.equal_revision unopened (Store.observe (store ()) named |> ok));
+  draft_allowed := true;
   apply (Draft.plan_quit discarded (store ()) ~keep:true |> ok);
   let cleared = Drafts.create () in
   let restored, authority =

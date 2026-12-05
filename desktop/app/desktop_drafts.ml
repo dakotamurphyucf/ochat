@@ -135,13 +135,16 @@ module Entry = struct
 
   let restored t = equal_restoration t.restoration Restored
 
+  let restored_revision t =
+    match t.checkpoint, t.restoration with
+    | Known revision, (Restored | Edited_after_restore) -> revision
+    | (Pending | Unavailable), _ | Known _, Unrestored -> None
+  ;;
+
   let has_cleared_restored_draft t =
     String.is_empty t.text
-    &&
-    match t.checkpoint, t.restoration with
-    | Known (Some _), Edited_after_restore -> true
-    | (Pending | Unavailable | Known None), _ | Known (Some _), (Unrestored | Restored) ->
-      false
+    && equal_restoration t.restoration Edited_after_restore
+    && Option.is_some (restored_revision t)
   ;;
 
   let bookmark t = t.bookmark
