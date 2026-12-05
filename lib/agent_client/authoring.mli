@@ -40,7 +40,7 @@ val roots : t -> (P.Source_read.Roots_result.t, Agent_protocol.Error.t) result
     continuity for this authenticated actor and directory. *)
 val root_recovery_binding
   :  t
-  -> root:Id.Authoring_root.t
+  -> root:Agent_protocol.Id.Authoring_root.t
   -> (Chatml_source.Digest.t option, Agent_protocol.Error.t) result
 
 val list_host_members

@@ -6,16 +6,15 @@ type t = string
 let key_bytes = 32
 let unavailable = Store_error.Corrupt "authoring root recovery identity is unavailable"
 
-let load_or_create ~env ~root =
+let load_or_create anchor =
   let open Result.Let_syntax in
   let storage_result result = Result.map_error result ~f:(fun _ -> unavailable) in
-  let anchor = Eio.Path.(Eio.Stdenv.fs env / Data_root.path root) in
-  let indexes = Data_root.indexes_path root in
-  let%bind component =
-    Storage.Name.create (Filename.basename indexes) |> storage_result
-  in
+  let%bind component = Storage.Name.create "indexes" |> storage_result in
   let%bind filename =
     Storage.Name.create "authoring-root-recovery-key.v1" |> storage_result
+  in
+  let%bind durability_sentinel =
+    Storage.Name.create "authoring-root-recovery-key.v1.sync" |> storage_result
   in
   Eio.Switch.run (fun sw ->
     let%bind directory =
@@ -24,7 +23,9 @@ let load_or_create ~env ~root =
     in
     match Storage.Directory.read_bounded directory filename ~max_bytes:key_bytes with
     | Ok key when Bytes.length key = key_bytes ->
-      let%map () = Durable_file.sync_directory ~env ~path:indexes in
+      let%map () =
+        Storage.Directory.confirm_absent directory durability_sentinel |> storage_result
+      in
       Bytes.to_string key
     | Error error when Storage.Error.equal_code (Storage.Error.code error) Missing ->
       Eio.Cancel.protect (fun () ->
