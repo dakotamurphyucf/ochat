@@ -74,6 +74,11 @@ val has_interactive_responder
   -> has_writable_attachment:(unit -> bool)
   -> bool
 
+(** A scheduling query on the compiled profile. True means some execution can
+    reach [Request_permission] or [Request_review]. This query does not invoke an
+    evaluator or reviewer and does not depend on responder or grant state. *)
+val may_request_operation_permission : t -> bool
+
 (** [decide] never silently waits when no responder is available. *)
 val decide : t -> responder_available:bool -> invocation -> decision
 

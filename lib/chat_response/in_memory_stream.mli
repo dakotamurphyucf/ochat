@@ -58,6 +58,15 @@ module Tool_dispatch : sig
   type native_runner =
     Tool_call.Native.t -> payload:string -> Openai.Responses.Tool_output.Output.t
 
+  (** Scheduling for a parallel provider-response batch. An [Operation_barrier]
+      candidate may need operation-wide authorization. It starts after response
+      ingestion and earlier results and their hooks, and later sibling dispatch
+      waits for this call's result and hooks. Each provider response, including
+      each nested response, has its own ordering. *)
+  type batch_order =
+    | Concurrent
+    | Operation_barrier
+
   type rejection =
     | Invalid_input
     | Pre_tool
@@ -433,6 +442,10 @@ val run_completion_stream_in_memory_entries
   -> ?on_tool_out:(Openai.Responses.Item.t -> unit)
   -> ?on_history_tool_out:(History_entry.t -> unit)
   -> ?on_tool_execution:(Tool_execution_event.t -> unit)
+  -> ?tool_batch_order:(name:string -> Tool_dispatch.batch_order)
+       (** Pure scheduling classification of the final name after moderation and
+           host preparation. Called only for executable parallel candidates.
+           Defaults to [Concurrent] and grants no authority. *)
   -> ?authorize_tool:
        (kind:Tool_call.Kind.t -> name:string -> payload:string -> call_id:string -> unit)
   -> ?dispatch_tool:Tool_dispatch.t
