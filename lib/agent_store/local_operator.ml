@@ -58,7 +58,7 @@ let validate_root ~env ~path =
     Error (Store_error.of_exn ~operation:"validate local root" ~path exn)
 ;;
 
-let load_or_create ~env store =
+let load ~env ~create store =
   let open Result.Let_syntax in
   let root = Session_store.data_root store |> Data_root.path in
   let path = Filename.concat root "local-operator.json" in
@@ -98,6 +98,8 @@ let load_or_create ~env store =
           |> Document_fields.store
         in
         match Eio.Path.kind ~follow:false child with
+        | `Not_found when not create ->
+          Error (Store_error.Corrupt "local operator identity is unavailable")
         | `Not_found ->
           let principal_id = Agent_protocol.Id.Principal.create () in
           let%bind document =
@@ -147,3 +149,6 @@ let load_or_create ~env store =
     | Eio.Io _ as exn ->
       Error (Store_error.of_exn ~operation:"load local operator" ~path exn))
 ;;
+
+let load_or_create ~env store = load ~env ~create:true store
+let load_existing ~env store = load ~env ~create:false store

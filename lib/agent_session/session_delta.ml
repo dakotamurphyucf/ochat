@@ -410,7 +410,8 @@ let validate_rollover_transaction delta =
   match delta with
   | Batch
       [ ( Recovery_rollover_committed _
-        | Recovery_rollover_changed (Record_checkpoint _ | Record_checkpoint_with_note _) )
+        | Recovery_rollover_changed (Record_checkpoint _ | Record_checkpoint_with_note _)
+          )
       ] -> Ok ()
   | Batch deltas when List.exists deltas ~f:contains_rollover_publication ->
     invalid "rollover archive or checkpoint requires a standalone delta"
@@ -576,7 +577,8 @@ let release_rollover_inputs state (operation : Agent_protocol.Operation.t) ~limi
     List.exists state.Session_state.conversation.deferred_user_entries ~f:(fun document ->
       match P.Pending_input.binding (Pending_input_document.value document) with
       | After_root { operation_id; generation; terminal = None } ->
-        P.Id.Operation.equal operation_id actual.id && Int.equal generation actual.generation
+        P.Id.Operation.equal operation_id actual.id
+        && Int.equal generation actual.generation
       | Safe_boundary | Await_idle | After_root _ -> false)
   in
   if not has_barrier
@@ -1277,7 +1279,11 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
     replace_canonical_history state history ~retired:[]
   | Recovery_window_expired scope ->
     let open Result.Let_syntax in
-    let%bind ledger = Result.of_option state.recovery_windows ~error:(Agent_protocol.Error.invalid_request "recovery windows are disabled") in
+    let%bind ledger =
+      Result.of_option
+        state.recovery_windows
+        ~error:(Agent_protocol.Error.invalid_request "recovery windows are disabled")
+    in
     let%map ledger = Recovery_window_ledger.expire ledger scope in
     { state with recovery_windows = Some ledger }
   | Recovery_window_enabled (owner, window) ->
@@ -1389,7 +1395,10 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
     retire_pending_dispositions next ~history_ids:(History_edit.retired_ids plan) ~limits
   | Compaction_archived archive ->
     if Session_state.Compaction_archive.equal_kind archive.kind Rollover
-    then Error (Agent_protocol.Error.invalid_request "rollover archive requires atomic publication")
+    then
+      Error
+        (Agent_protocol.Error.invalid_request
+           "rollover archive requires atomic publication")
     else if
       Option.is_some state.recovery_windows
       && Session_state.Compaction_archive.equal_kind archive.kind Compaction
@@ -2394,6 +2403,7 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
       | Record_checkpoint checkpoint ->
         (match Checkpoint.recipe checkpoint with
          | Authored binding when Option.is_some binding.soft_note -> invalid ()
+         | Canonical_only _ -> invalid ()
          | Owner_selection _ ->
            let%map () = require_quiescent_rollover_cut state in
            state
@@ -2416,7 +2426,7 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
              Recovery_checkpoint_cut.check_checkpoint_registration state checkpoint
            in
            state
-         | Owner_selection _ | Authored _ -> invalid ())
+         | Owner_selection _ | Canonical_only _ | Authored _ -> invalid ())
       | Schedule { change; _ } ->
         let%map () = check_continuation_change state change in
         state
@@ -2429,9 +2439,9 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
           Error
             (Agent_protocol.Error.invalid_request
                "capacity rollover has a pending successor")
-        else
+        else (
           let%map () = Recovery_rollover_capacity_cut.validate state cut in
-          state
+          state)
       | Admit _ | Settle _ | Hook _ -> Ok state
     in
     let%bind windows =

@@ -9,6 +9,8 @@ end
 let command_method = "session.goal.command"
 let start_method = "session.goal.start"
 let resume_method = "session.goal.resume"
+let input_query_method = "session.goal.input_query"
+let submit_input_method = "session.goal.submit_input"
 let request_max_bytes = Run_limits.max_document_bytes + 8192
 let request_max_depth = Run_limits.max_depth + 2
 
@@ -166,6 +168,8 @@ module Request = struct
     | Command of Goal_command.t target
     | Start of Start.t target
     | Resume of Goal_resume_request.t target
+    | Input_query of Goal_operator_input.Query.t target
+    | Submit_input of Goal_operator_input.Intent.t target
 
   let target ~session ~attachment_id intent =
     let open Core.Result.Let_syntax in
@@ -202,24 +206,61 @@ module Request = struct
     Resume target
   ;;
 
+  let check_input_session session (selection : Goal_operator_input.Selection.t) =
+    if Session_ref.equal session selection.session
+    then Ok ()
+    else W.invalid "Goal input refers to another session host"
+  ;;
+
+  let input_query ~session ~attachment_id (query : Goal_operator_input.Query.t) =
+    let open Core.Result.Let_syntax in
+    let%bind () =
+      match query with
+      | Offer id -> Extension_codec.validate_id Id.Goal.to_json Id.Goal.of_json id
+      | Receipt query -> check_input_session session query.selection
+    in
+    let%map target = target ~session ~attachment_id query in
+    Input_query target
+  ;;
+
+  let submit_input ~session ~attachment_id (intent : Goal_operator_input.Intent.t) =
+    let open Core.Result.Let_syntax in
+    let%bind () = check_input_session session intent.selection in
+    let%map target = target ~session ~attachment_id intent in
+    Submit_input target
+  ;;
+
   let session = function
     | Command target -> target.session
     | Start target -> target.session
     | Resume target -> target.session
+    | Input_query target -> target.session
+    | Submit_input target -> target.session
   ;;
 
   let attachment_id = function
     | Command target -> target.attachment_id
     | Start target -> target.attachment_id
     | Resume target -> target.attachment_id
+    | Input_query target -> target.attachment_id
+    | Submit_input target -> target.attachment_id
   ;;
 
-  let methods = [ command_method; start_method; resume_method ]
+  let methods =
+    [ command_method
+    ; start_method
+    ; resume_method
+    ; input_query_method
+    ; submit_input_method
+    ]
+  ;;
 
   let method_name = function
     | Command _ -> command_method
     | Start _ -> start_method
     | Resume _ -> resume_method
+    | Input_query _ -> input_query_method
+    | Submit_input _ -> submit_input_method
   ;;
 
   let params request =
@@ -228,6 +269,8 @@ module Request = struct
       | Command target -> Goal_command.to_json target.intent
       | Start target -> Start.to_json target.intent
       | Resume target -> Goal_resume_request.to_json target.intent
+      | Input_query target -> Goal_operator_input.Query.to_json target.intent
+      | Submit_input target -> Goal_operator_input.Intent.to_json target.intent
     in
     `Object
       [ "session", Session_ref.to_json (session request)
@@ -260,6 +303,14 @@ module Request = struct
     then (
       let%bind intent = Goal_resume_request.of_json intent in
       resume ~session ~attachment_id intent)
+    else if String.equal method_ input_query_method
+    then (
+      let%bind query = Goal_operator_input.Query.of_json intent in
+      input_query ~session ~attachment_id query)
+    else if String.equal method_ submit_input_method
+    then (
+      let%bind intent = Goal_operator_input.Intent.of_json intent in
+      submit_input ~session ~attachment_id intent)
     else W.invalid "unknown Goal control method"
   ;;
 end
@@ -273,17 +324,23 @@ module Result = struct
     | Command of Goal_command_receipt.t
     | Start of Start_result.t
     | Resume of Resume_result.t
+    | Input_query of Goal_operator_input.Observation.t
+    | Submit_input of Goal_operator_input.Outcome.t
 
   let method_name = function
     | Command _ -> command_method
     | Start _ -> start_method
     | Resume _ -> resume_method
+    | Input_query _ -> input_query_method
+    | Submit_input _ -> submit_input_method
   ;;
 
   let payload = function
     | Command receipt -> Goal_command_receipt.to_json receipt
     | Start result -> Start_result.to_json result
     | Resume result -> Resume_result.to_json result
+    | Input_query result -> Goal_operator_input.Observation.to_json result
+    | Submit_input result -> Goal_operator_input.Outcome.to_json result
   ;;
 
   let of_method_and_result ~method_ ~result =
@@ -301,6 +358,14 @@ module Result = struct
     then (
       let%map result = Resume_result.of_json result in
       Resume result)
+    else if String.equal method_ input_query_method
+    then (
+      let%map result = Goal_operator_input.Observation.of_json result in
+      Input_query result)
+    else if String.equal method_ submit_input_method
+    then (
+      let%map result = Goal_operator_input.Outcome.of_json result in
+      Submit_input result)
     else W.invalid "unknown Goal control result method"
   ;;
 end

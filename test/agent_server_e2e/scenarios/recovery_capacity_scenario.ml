@@ -46,7 +46,15 @@ let configuration fixture recovery =
        ~with_:(recovery ^ "\n (unix_socket")
 ;;
 
-let with_stock_daemon ?(stop = Fixture.stop) env fixture ~port ~config_path f =
+let with_stock_daemon
+      ?(stop = Fixture.stop)
+      ?(extra_features = [])
+      env
+      fixture
+      ~port
+      ~config_path
+      f
+  =
   Eio.Switch.run (fun sw ->
     let daemon =
       Daemon.start_with_environment_overrides
@@ -80,14 +88,15 @@ let with_stock_daemon ?(stop = Fixture.stop) env fixture ~port ~config_path f =
                 connection
                 ~implementation_name:"recovery-capacity-e2e"
                 ~implementation_version:"dev"
-                ~features:[ P.Recovery_query.Features.windows ]
+                ~features:(P.Recovery_query.Features.windows :: extra_features)
               |> protocol_ok
             in
             f daemon client connection initialized.P.Initialize.Response.server_id)))
 ;;
 
-let with_stock ?stop env fixture ~port ~config_path f =
-  with_stock_daemon ?stop env fixture ~port ~config_path (fun _daemon -> f)
+let with_stock ?stop ?extra_features env fixture ~port ~config_path f =
+  with_stock_daemon ?stop ?extra_features env fixture ~port ~config_path (fun _daemon ->
+    f)
 ;;
 
 let start client (session : P.Session.t) attachment_id name =
@@ -124,6 +133,7 @@ let reattach client (session : P.Session.t) name =
          ; requested_mode = Owner_read_write
          ; subscribe = false
          ; after_sequence = None
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key name
          })

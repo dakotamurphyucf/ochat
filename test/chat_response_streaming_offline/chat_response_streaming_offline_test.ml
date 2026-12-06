@@ -1401,6 +1401,202 @@ let%expect_test "parallel mixed tools keep schedule order and distinct identitie
     |}]
 ;;
 
+let batch_tool_events call_ids =
+  List.concat_mapi call_ids ~f:(fun output_index call_id ->
+    let added, done_ =
+      stream_function_call
+        ~output_index
+        ~item_id:("item-" ^ call_id)
+        ~call_id
+        ~arguments:(Jsonaf.to_string (`String call_id))
+    in
+    [ added; done_ ])
+;;
+
+let batch_runner env ~namespace =
+  let allocator =
+    History_entry.Allocator.create ~namespace ~next_sequence:0 |> ok_or_fail
+  in
+  selected_run ~env ~allocator ~history:[ input_entry allocator ] ~tools:(Some [])
+;;
+
+let%expect_test "operation barrier preserves sibling concurrency and canonical order" =
+  Eio_main.run
+  @@ fun env ->
+  let ids = [ "left-1"; "left-2"; "approve-1"; "right-1"; "right-2"; "approve-2" ] in
+  let observed = Queue.create () in
+  let left, release_left = Eio.Promise.create () in
+  let right, release_right = Eio.Promise.create () in
+  let ingested = ref false in
+  let waiting = ref false in
+  let prior_hooks id =
+    [%test_eq: string list]
+      (List.take_while ids ~f:(fun candidate -> not (String.equal candidate id)))
+      (Queue.to_list observed)
+  in
+  let handlers : Stream.moderator_event_handlers =
+    { before_model_call = (fun () -> Ok ())
+    ; handle =
+        (fun ~history:_ ~available_tools:_ ~now_ms:_ ~event ->
+          assert (not !waiting);
+          match event with
+          | Pre_tool_call { id = ("approve-1" | "approve-2") as id; _ } ->
+            Ok
+              (Some
+                 { Moderation.Outcome.empty with
+                   tool_moderation = Some (Redirect ("approval", `String id))
+                 })
+          | Post_tool_response { call_id; _ } ->
+            Eio.Fiber.yield ();
+            assert (not !waiting);
+            Queue.enqueue observed call_id;
+            Ok None
+          | _ -> Ok None)
+    ; drain = (fun ~history:_ ~available_tools:_ ~now_ms:_ ~max_events:_ -> Ok [])
+    }
+  in
+  let tool_tbl = String.Table.create () in
+  let run ~invocation:_ payload =
+    let id = Jsonaf.of_string payload |> Jsonaf.string_exn in
+    assert (not !waiting);
+    (match id with
+     | "left-1" -> Eio.Promise.await left
+     | "left-2" -> Eio.Promise.resolve release_left ()
+     | "right-1" ->
+       prior_hooks id;
+       Eio.Promise.await right
+     | "right-2" -> Eio.Promise.resolve release_right ()
+     | _ -> ());
+    Res.Tool_output.Output.Text id
+  in
+  List.iter [ "echo"; "approval" ] ~f:(fun key -> Hashtbl.set tool_tbl ~key ~data:run);
+  let requests = ref 0 in
+  let post_stream ~sw:_ ~inputs =
+    Int.incr requests;
+    match !requests with
+    | 1 ->
+      Seq.append
+        (Stdlib.List.to_seq (batch_tool_events ids))
+        (fun () ->
+           Eio.Promise.await left;
+           ingested := true;
+           Seq.Nil)
+    | 2 ->
+      let outputs =
+        List.filter_map inputs ~f:(function
+          | Res.Item.Function_call_output { call_id; output = Text result; _ } ->
+            [%test_eq: string] call_id result;
+            Some call_id
+          | Function_call_output _ -> failwith "unexpected tool output shape"
+          | _ -> None)
+      in
+      [%test_eq: string list] ids outputs;
+      Stdlib.List.to_seq (stream_message ~output_index:0 ~item_id:"complete" "complete")
+    | _ -> failwith "unexpected inference request"
+  in
+  ignore
+    (batch_runner
+       env
+       ~namespace:"approval-batch"
+       ~tool_tbl
+       ~moderator:{ (moderator ()) with event_handlers = Some handlers }
+       ~tool_batch_order:(fun ~name ->
+         if String.equal name "approval" then Operation_barrier else Concurrent)
+       ~authorize_tool:(fun ~kind:_ ~name ~payload:_ ~call_id ->
+         if String.equal name "approval"
+         then (
+           assert !ingested;
+           prior_hooks call_id;
+           waiting := true;
+           Eio.Fiber.yield ();
+           waiting := false))
+       ~post_stream
+       ()
+     : History_entry.t list);
+  [%test_eq: int] 2 !requests;
+  print_s [%sexp (Queue.to_list observed : string list)];
+  [%expect {| (left-1 left-2 approve-1 right-1 right-2 approve-2) |}]
+;;
+
+let%expect_test
+    "operation barrier retires parked effects on unwind and preserves serial mode"
+  =
+  Eio_main.run (fun env ->
+    List.iter [ `Provider; `Authorization; `Cancellation; `Serial ] ~f:(fun mode ->
+      Eio.Switch.run (fun sw ->
+        let entered, notify = Eio.Promise.create () in
+        let effects = Queue.create () in
+        let classified = ref false in
+        let exception Rejected in
+        let tool_tbl = String.Table.create () in
+        Hashtbl.set tool_tbl ~key:"echo" ~data:(fun ~invocation:_ payload ->
+          Queue.enqueue effects payload;
+          Res.Tool_output.Output.Text payload);
+        let events = batch_tool_events [ "approval"; "follower" ] |> Stdlib.List.to_seq in
+        let requests = ref 0 in
+        let run sw =
+          ignore
+            (batch_runner
+               env
+               ~namespace:"approval-unwind"
+               ~sw
+               ~tool_tbl
+               ~parallel_tool_calls:
+                 (match mode with
+                  | `Serial -> false
+                  | _ -> true)
+               ~tool_batch_order:(fun ~name:_ ->
+                 if !classified
+                 then Concurrent
+                 else (
+                   classified := true;
+                   Operation_barrier))
+               ~authorize_tool:(fun ~kind:_ ~name:_ ~payload:_ ~call_id ->
+                 if String.equal call_id "approval"
+                 then (
+                   Eio.Promise.resolve notify ();
+                   match mode with
+                   | `Cancellation -> Eio.Fiber.await_cancel ()
+                   | `Provider | `Authorization -> raise Rejected
+                   | `Serial -> ()))
+               ~post_stream:(fun ~sw:_ ~inputs:_ ->
+                 Int.incr requests;
+                 match !requests, mode with
+                 | 1, `Provider -> Seq.append events (fun () -> raise Rejected)
+                 | 1, _ -> events
+                 | 2, `Serial ->
+                   Stdlib.List.to_seq
+                     (stream_message ~output_index:0 ~item_id:"complete" "complete")
+                 | _ -> failwith "unexpected inference request")
+               ()
+             : History_entry.t list)
+        in
+        match mode with
+        | (`Provider | `Authorization) as failure ->
+          (* The exception is caught inside the caller-owned switch. *)
+          (match run sw with
+           | exception Rejected -> ()
+           | () -> failwith "expected original failure");
+          assert (Queue.is_empty effects);
+          (match failure with
+           | `Provider -> assert (not (Eio.Promise.is_resolved entered))
+           | `Authorization -> assert (Eio.Promise.is_resolved entered))
+        | `Cancellation ->
+          Eio.Fiber.first
+            (fun () ->
+               Eio.Switch.run run;
+               failwith "expected cancellation")
+            (fun () -> Eio.Promise.await entered);
+          assert (Queue.is_empty effects)
+        | `Serial ->
+          run sw;
+          assert (not !classified);
+          [%test_eq: string list]
+            [ {|"approval"|}; {|"follower"|} ]
+            (Queue.to_list effects))));
+  [%expect {| |}]
+;;
+
 let%expect_test "native execution stops when authorization yields to session termination" =
   Eio_main.run
   @@ fun env ->

@@ -110,6 +110,38 @@ let site =
   A.Site.create ~native ~projection:(Some (A.Site.Approximate_declaration authored)) |> ok
 ;;
 
+let%test_unit "member repair uses the exact primary source and validates spelling" =
+  let exact = A.Site.create ~native ~projection:(Some (Authored_exact authored)) |> ok in
+  let diagnostic site =
+    A.Diagnostic.create ~message:"unknown member" ~site ~related:[] |> ok
+  in
+  let with_repair =
+    A.Diagnostic.with_member_repair (diagnostic (Some exact)) ~replacement:"value" |> ok
+  in
+  let decoded = A.Diagnostic.of_json (A.Diagnostic.to_json with_repair) |> ok in
+  let repair = A.Diagnostic.repair decoded |> Option.value_exn in
+  let repaired = A.Diagnostic.Repair.range repair in
+  assert (P.Authoring.Source.equal document (A.Byte_range.source repaired));
+  assert (Int.equal (A.Byte_range.start_byte authored) (A.Byte_range.start_byte repaired));
+  assert (Int.equal (A.Byte_range.end_byte authored) (A.Byte_range.end_byte repaired));
+  assert (String.equal "value" (A.Diagnostic.Repair.replacement repair));
+  let empty = A.Byte_range.create ~source:script ~start_byte:0 ~end_byte:0 |> ok in
+  let empty_site = A.Site.create ~native:empty ~projection:None |> ok in
+  List.iter [ None; Some site; Some empty_site ] ~f:(fun site ->
+    assert (
+      Result.is_error
+        (A.Diagnostic.with_member_repair (diagnostic site) ~replacement:"value")));
+  match A.Diagnostic.to_json (diagnostic (Some exact)) with
+  | `Object fields ->
+    List.iter
+      [ `String ""; `String "bad;name"; `String "0value"; `Null ]
+      ~f:(fun spelling ->
+        assert (
+          Result.is_error
+            (A.Diagnostic.of_json (`Object (("member_replacement", spelling) :: fields)))))
+  | _ -> assert false
+;;
+
 let empty_members = A.Query.Available { A.Query.items = []; truncated = false }
 
 let binding name selected_signature value_members =
@@ -526,25 +558,62 @@ let%test_unit "complete, provisional and each query payload round-trip" =
     [ A.Query.References, A.Query.References_result (Available (page [ reference ]))
     ; A.Query.Definitions, A.Query.Definitions_result (Available (page [ symbol ]))
     ; A.Query.Type_at, A.Query.Type_result (Selected display)
+    ; A.Query.Authored_type_at, A.Query.No_exact_authored_point
     ; A.Query.Candidates Value, A.Query.Candidates_result (Selected (page [ nested ]))
     ; ( A.Query.Configured_modules
       , A.Query.Configured_modules_result (Selected (page [ configured ])) )
     ; A.Query.Syntax_at, A.Query.Syntax_result (Available (page [ syntax ]))
     ]
   in
-  List.iter cases ~f:(fun (kind, payload) ->
+  let request kind =
     let evidence =
       match kind with
       | A.Query.Syntax_at -> A.Query.Syntax_only capture
       | _ -> A.Query.Certified { capture; snapshot; validated_graph = digest "graph" }
     in
-    let request =
-      A.Query.Request.create ~evidence ~source:script ~byte_offset:1 ~kind ~max_items:4
-      |> ok
+    let source =
+      match kind with
+      | A.Query.Authored_type_at -> document
+      | _ -> script
     in
-    let result = A.Query.create ~request ~payload |> ok in
-    let decoded = A.Query.of_json (A.Query.to_json result) |> ok in
-    assert (A.Query.Request.equal request (A.Query.request decoded)))
+    A.Query.Request.create ~evidence ~source ~byte_offset:1 ~kind ~max_items:4 |> ok
+  in
+  List.iter cases ~f:(fun (kind, payload) ->
+    let original = request kind in
+    let result = A.Query.create ~request:original ~payload |> ok in
+    let encoded = A.Query.to_json result in
+    let decoded = A.Query.of_json encoded |> ok in
+    assert (A.Query.Request.equal original (A.Query.request decoded));
+    match payload, encoded with
+    | No_exact_authored_point, `Object fields ->
+      let payload_json = List.Assoc.find_exn fields "payload" ~equal:String.equal in
+      List.iter
+        [ A.Query.Type_at
+        ; A.Query.Candidates Value
+        ; A.Query.Configured_modules
+        ; A.Query.References
+        ; A.Query.Definitions
+        ; A.Query.Syntax_at
+        ]
+        ~f:(fun kind ->
+          let legacy = request kind in
+          assert (Result.is_error (A.Query.create ~request:legacy ~payload));
+          assert (
+            Result.is_error
+              (A.Query.of_json
+                 (`Object
+                     [ "request", A.Query.Request.to_json legacy
+                     ; "payload", payload_json
+                     ]))))
+    | _ -> ());
+  assert (
+    Result.is_error
+      (A.Query.Request.create
+         ~evidence:(Syntax_only capture)
+         ~source:document
+         ~byte_offset:1
+         ~kind:Authored_type_at
+         ~max_items:1))
 ;;
 
 let%test_unit "semantic results reject duplicate, unknown and noncanonical evidence" =

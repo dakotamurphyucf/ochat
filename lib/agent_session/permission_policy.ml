@@ -176,6 +176,16 @@ let has_interactive_responder t ~has_writable_attachment =
   | No_interactive_responder -> false
 ;;
 
+let may_request_operation_permission t =
+  match t.tool_default with
+  | Allow | Deny -> false
+  | Ask -> true
+  | Policy ->
+    (match t.fallback with
+     | Fallback_reviewer _ -> true
+     | Fallback_allow | Fallback_deny | Fallback_allow_if_policy -> false)
+;;
+
 let decide t ~responder_available invocation =
   match t.tool_default with
   | Allow -> Allow_now

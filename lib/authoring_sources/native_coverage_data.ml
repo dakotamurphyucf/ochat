@@ -26,6 +26,7 @@ let features =
       ; "lib/agent_client/connection.ml"
       ; "lib/agent_client/instruction_controls.ml"
       ; "lib/agent_client/instruction_controls.mli"
+      ; "lib/agent_client/selected_session_policy.ml"
       ; "lib/agent_client/session_handle.ml"
       ; "lib/agent_client/session_handle.mli"
       ; "lib/agent_protocol/command.ml"
@@ -385,41 +386,43 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "cf14ff82b96fff3e80c974f54f33c00bb57868d20223405b64d25d397351ef08" )
+    , "39a7c0e0f20345f013f1337a3aa539a7027e01d0966496651e28592060c3cbc6" )
   ; ( "lib/agent_client/instruction_controls.ml"
-    , "d0de8d5a069a3188af7ccb29cc548c876821a95ea20b8c483259a163cb6431b2" )
+    , "fdcf30e78e8ab739c9171d29bd1fe37f39afb1ae979e461f0907c968fdade5ae" )
   ; ( "lib/agent_client/instruction_controls.mli"
-    , "37b662d93ec0b3861ca86143a790b2f181070eebaa4df3f5a1534247469b92b2" )
+    , "32aec6e3990b709aa2b02544b9765be99567d2f438d2b0b97f7afd746a19014f" )
+  ; ( "lib/agent_client/selected_session_policy.ml"
+    , "b5bec7fd9380dccb185db16d9906163412e31db340f3c1edb45ad3bdf09ac4f4" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "d26f0568c23d652300c12bc8be3ef7daaff4e991d6e0c8c652b01e4a7f63b933" )
+    , "80e64a4faeca4f0d5d4dcd47ebcc1a7d37234f25eb129ad2686f61d212139ba6" )
   ; ( "lib/agent_client/session_handle.mli"
-    , "9d49f9da818d1040076ad4e0d52cf88d4519194e01cd8b0afeb5eaea08cc7192" )
+    , "f0b7050d3e9185d2957b40773a5bd1ac803576282fac1f51558ed707ca42a7a5" )
   ; ( "lib/agent_protocol/command.ml"
-    , "ce27c8b161be8bdf1ac629dfae688fb7df4489ce583d338f5cf9aa7a38556fca" )
+    , "61125bfca51df7571ecef993c192515f5d9d541fa90f7e3f44d9428a20aedce0" )
   ; ( "lib/agent_protocol/command.mli"
-    , "7eb07b3701e53e1f71f19d42fbda18546c3579330e378687d55be8df52cb8ddf" )
+    , "abc3f11b86ef05718b5183dca91577e3c76b1d9210202fa63fb941bd47070bfa" )
   ; ( "lib/agent_protocol/instruction_control.ml"
-    , "171128dbfd1dc2f62e9b966ddd5c7ce0e9748ef67923ad1b5abf863f4b4383dc" )
+    , "dc249be0b7486276e55f12b4ac32d1e16f1cad2b3e214c3ac28542d4b6b4324e" )
   ; ( "lib/agent_protocol/instruction_control.mli"
-    , "714d1af33e80402808046ead8b7a7b6acff53a4b502bf238211e6294b01af13e" )
+    , "b6d785dfbfb7643c76082d102d87ef5373e2278f492c541861096a8beefc8adb" )
   ; ( "lib/agent_protocol/method_result.ml"
-    , "3b8790761a801cc6a9e68980cd4372b13bfecfe370a37efce1dd550b0abf9de1" )
+    , "691f4186b97057330226f1f72b552ebe869a2f86ff8f4bdc441aad8d53550ec3" )
   ; ( "lib/agent_protocol/method_result.mli"
-    , "fd5bd316d9ae0b21f57d11abd6241392717e91083d75c38e752ee34cbc17b25a" )
+    , "0689749f3ddc57571c067125a74e287372a6f7c9a5ceef612337b308921ecb63" )
   ; ( "lib/agent_protocol/public_result.ml"
-    , "fd93b5ddca5db300826ea295f78e541bd64649b8a6aa1783623090e206ceb6fd" )
+    , "b306da5ce24b6667d41d8701448675eb454fb9ddf6ffeeca8f89fd51f0733cd6" )
   ; ( "lib/agent_server/authorization.ml"
-    , "9424177c0eb3b265a0ec2e3ef83d39c10ca219ac4770a3cef3bcccd042e70bc1" )
+    , "f68c3fa570e1800b6fd94f2feb9b412da09ceb0e63ec1dbc266fd0d080b89486" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "a1ef6fe5ff4f9504bc460d37cb8c696dd28db2c2e53cf8fd2b70617487276c69" )
+    , "664f968127a9246d1eb74d93eb4b791cce53789226f098decfdfc53d4a9d2cd6" )
   ; ( "lib/agent_server/daemon.ml"
-    , "1b85fb24f833962ee6d564a7e9f3d281407adbf08b73c91fa0c34f4722974c5f" )
+    , "9ed622f4f19e6fbdbda288cc7af871327f3c6b5a76003de45a3ad998691b6306" )
   ; ( "lib/agent_server/instruction_operator_service.ml"
-    , "7bcfd6d6f88f311b50c50af7a300b9b94bbcf32641b54aeef9900f902a2d0bc8" )
+    , "5cc75f7552ccca4a4b6f12da2091757fff55e35e931316b14658001e35b3f87d" )
   ; ( "lib/agent_server/instruction_operator_service.mli"
     , "68ea938a6334edf04432f1e340d5cc11309b603291e961aad8976f029167f31d" )
   ; ( "lib/agent_server/principal_projection.ml"
-    , "92eee77d3e27adbd36dc9c16989b6ffadc60a44563fc02a26a6b64e8c75cd6ee" )
+    , "3e389612462bf6eb37c159db24145178bf9accc5f0a9c3ad3b8b24e9c4e50a8f" )
   ; ( "lib/agent_server/authoring_instruction_sources.ml"
     , "5a43fd47d8b0c1916d562f79dd27dfbd3ceb019dfb3f974cede919fc16a83b8e" )
   ; ( "lib/agent_session/instruction_source_port.ml"
@@ -471,9 +474,9 @@ let implementation_sources =
   ; ( "lib/agent_server/delegated_policy_vector.ml"
     , "6004f0ff15cf25b2282aa7b510eced951f4ecdabf223285799d6f7956263500b" )
   ; ( "lib/agent_server/descendant_accounting_host.ml"
-    , "3baff14cf9c606e899c08f95805cc3ca9f070827b46ec531e1c230314820b0fd" )
+    , "97449a708c4be3a46d43402b28655b8bcebf1f1e903213f29aca8e40cf859849" )
   ; ( "lib/agent_server/session_factory.ml"
-    , "c1863dc87419c09a09587933df09ec0d9e4fdeb4ff04e488dc2c74a26c508ac9" )
+    , "6abda7aca0237edfbaa755a22a551c3f8daf48a9da5a7bb52c5c30488c423aae" )
   ; ( "lib/agent_session/authoring_context_tool.ml"
     , "6e318b45f799b485f802dc6d5e4d8bc031721e379cc8800f6ed484d59694840d" )
   ; ( "lib/agent_session/authoring_reference_scope.ml"
@@ -561,7 +564,7 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_effective_release.ml"
     , "3d599d9e734011aabf69c966d74adda9481a3be3f69b8cd25c98574373b1d401" )
   ; ( "lib/agent_session/recovery_note_access.ml"
-    , "7dfd56fb05dc260c7a9cf8651f0bda13923511f85fa71514b760cb3b4df9aba5" )
+    , "5d58cf5d8da935cf0dce77c2ff7a772e916945a082279a18c6bbd961d7137832" )
   ; ( "lib/agent_session/recovery_note_native_request.ml"
     , "78d7fe261f4d5c8d4919a3bc3c2c2c89959b33865236e1cba5aa598bbff01803" )
   ; ( "lib/agent_session/recovery_note_native_tool.ml"
@@ -571,7 +574,7 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_note_query.ml"
     , "2acbe58eca4e1606832e9731b8e36f5a2011c10bd1cdcbd9fa95123f4b5b9e26" )
   ; ( "lib/agent_session/recovery_note_share.ml"
-    , "7515144c91b3d1305144979008cd7035a96cfddfa594c83be5273cf5227e70a7" )
+    , "d659d05edfe9def61bb4e7ba5a21017730280fc40587e82ca29f350332970647" )
   ; ( "lib/agent_session/recovery_context_native_tool.ml"
     , "905953db3ad5f80c9abb121ef4c1f6eb92ae0e456548b9879148fd46c6e475d6" )
   ; ( "lib/agent_session/recovery_context_service.ml"
@@ -579,15 +582,15 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_authored_checkpoint.ml"
     , "9dc2f37a0c00546abef88dac0db7ecb1e4dbff4944991c0b19d99173ef4a751c" )
   ; ( "lib/agent_session/recovery_checkpoint_cut.ml"
-    , "86ac33909bfcd03d6d7a450b6f63756e3ac17b89ebfdf57b507f8e2cbddb43b4" )
+    , "22cda64cad1324030f2e915cbffcfbb60fd792311099a10fc4923ec3b06e1884" )
   ; ( "lib/agent_session/recovery_checkpoint_candidate.ml"
     , "4e9fe37d90c2f0c44c6ffeaa1194b4960bd20caa6d36854dd726b421d65a23c9" )
   ; ( "lib/agent_session/recovery_checkpoint_opportunity.ml"
-    , "ff5d519062ecbc2debdbfc4ef2297d5cdeb48fed9b029ae6ec7f6fa6e6718299" )
+    , "2fb36cc6cf3877f7d2cb65e3cfe3d34293dcc73c5bdc7a1c746bef707e386b85" )
   ; ( "lib/chat_response/soft_checkpoint.ml"
     , "7473fb3d5e150bbc75bd905471e43595e6dcb5dbf03c795769c9710da9f47ba6" )
   ; ( "lib/agent_session/recovery_rollover_batch_cut.ml"
-    , "1480c60c9b1ee9653f686cd084699f4c6c40e727d2b804343b2c1cf1d9140571" )
+    , "bca230faa2f2415acf33670e2639434c8c704fc2b0c754035bb8a2c32e61cecc" )
   ; ( "lib/agent_session/recovery_rollover_evidence.ml"
     , "0a367a7b377f30130ade6664a6391273aab671380dc081d757af3b4d2d705b9a" )
   ; ( "lib/agent_session/recovery_ordinary_selection.ml"
@@ -740,16 +743,16 @@ let topic_contracts =
     , "1cc2b63d172178c6d22bdeee69376def6c26e8e3e4ee56a9a54671e168b49de9" )
   ; ( "one_off_v1"
     , "runtime.recurrence"
-    , "3ec1bae20eb9312ec86f282e96b505cadbbfbd9a8eada03326c9c1f5a926e1aa" )
+    , "ec77cac40de66cfa6fc6ff08c49ea7e6b565ba3b9b3ff5093332e9688e0bb472" )
   ; ( "tool_v1"
     , "runtime.recurrence"
-    , "f4a39986db916b6891bfbf8d2fc1e1e89ae61b51ee783b5b22d9285e5c2f9a8d" )
+    , "a4816c5e90d31dcc58724c485ed47d4fca92584da9fd7f1eff689ec1448868e9" )
   ; ( "moderator_v1"
     , "runtime.recurrence"
-    , "04fb3591cde63f3c53252282812b8dcfb83c164417b5b6a3f6e73e8b0ab7c057" )
+    , "289546bbbc9237ee5036d8bda0207ac8c24d1119c00674fad9e88e6df3723575" )
   ; ( "delegated_moderator_v1"
     , "runtime.recurrence"
-    , "9caa6c7750073640259235210b396ff8ed629382d3f07dadab45e6716bdf0fed" )
+    , "154ac6128b2b4840fd3caf8eeb2c8a19a488775e212e53af78ec86d8b03a61fa" )
   ; ( "one_off_v1"
     , "runtime.goal_metadata"
     , "44ad5546e7c97ff0a76627d5fc911a181a460f279a94fd41722793a35c7f9a06" )

@@ -55,6 +55,11 @@ type overlay =
 type payload =
   | History_message_deferred of H.t
   | History_appended of H.t list
+  | Bounded_append of
+      { entries : H.t list
+      ; discard_previous : bool
+      ; deferred_entries : H.t list
+      }
   | History_replaced of H.Window.t
   | Moderator_overlay_changed of overlay
   | Shared of Shared_payload.t
@@ -81,7 +86,7 @@ type t =
 
 let kind = function
   | History_message_deferred _ -> D.History_message_deferred
-  | History_appended _ -> D.History_appended
+  | History_appended _ | Bounded_append _ -> D.History_appended
   | History_replaced _ -> D.History_replaced
   | Moderator_overlay_changed _ -> D.Moderator_overlay_changed
   | Shared payload -> D.Payload.kind (Shared_payload.value payload)
@@ -91,6 +96,12 @@ let payload_to_json = function
   | History_message_deferred entry -> H.to_json entry
   | History_appended entries ->
     `Object [ "entries", `Array (List.map entries ~f:H.to_json) ]
+  | Bounded_append { entries; discard_previous; deferred_entries } ->
+    `Object
+      [ "entries", `Array (List.map entries ~f:H.to_json)
+      ; ("discard_previous", if discard_previous then `True else `False)
+      ; "deferred_entries", `Array (List.map deferred_entries ~f:H.to_json)
+      ]
   | History_replaced window -> H.Window.to_json window
   | Moderator_overlay_changed { effective_history; halted; halt_reason } ->
     `Object
@@ -108,8 +119,15 @@ let payload_of_json ~kind json =
     History_message_deferred entry
   | History_appended ->
     let%bind fields = J.fields json in
-    let%map entries = J.required_as fields "entries" (J.list H.of_json) in
-    History_appended entries
+    let%bind entries = J.required_as fields "entries" (J.list H.of_json) in
+    let%bind discard_previous = J.optional_as fields "discard_previous" J.bool in
+    (match discard_previous with
+     | None -> Ok (History_appended entries)
+     | Some discard_previous ->
+       let%map deferred_entries =
+         J.required_as fields "deferred_entries" (J.list H.of_json)
+       in
+       Bounded_append { entries; discard_previous; deferred_entries })
   | History_replaced ->
     let%map window = H.Window.of_json json in
     History_replaced window
@@ -185,6 +203,7 @@ let to_json t =
 let validate_owner session_id = function
   | History_message_deferred _
   | History_appended _
+  | Bounded_append _
   | History_replaced _
   | Moderator_overlay_changed _ -> Ok ()
   | Shared shared ->
@@ -268,11 +287,13 @@ let validate_extension_status body = function
      | Full
          ( History_message_deferred _
          | History_appended _
+         | Bounded_append _
          | History_replaced _
          | Moderator_overlay_changed _ )
      | Filtered
          ( History_message_deferred _
          | History_appended _
+         | Bounded_append _
          | History_replaced _
          | Moderator_overlay_changed _ )
      | Hidden ->
@@ -373,6 +394,9 @@ let of_internal_envelope
       match body with
       | Full (History_appended entries) | Filtered (History_appended entries) ->
         H.validate_unique_ids entries
+      | Full (Bounded_append { entries; deferred_entries; _ })
+      | Filtered (Bounded_append { entries; deferred_entries; _ }) ->
+        H.validate_unique_ids (entries @ deferred_entries)
       | Full (History_replaced window) | Filtered (History_replaced window) ->
         H.Window.validate window
       | Full (Moderator_overlay_changed overlay)

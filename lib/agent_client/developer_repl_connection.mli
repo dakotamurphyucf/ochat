@@ -5,6 +5,9 @@ type t
 val create : Connection.t -> (t, Agent_protocol.Error.t) result
 val capabilities : t -> Agent_protocol.Developer_repl_wire.Capabilities.t
 
+(** Upper bound on retained unresolved mutating requests. *)
+val maximum_pending : int
+
 module Pending_create : sig
   type t
 
@@ -65,6 +68,9 @@ module Pending_close : sig
     }
 
   val identity : t -> identity
+
+  (** [Some epoch] is the original guard. [None] is an instance-wide Close. *)
+  val expected_epoch : t -> Agent_protocol.Developer_repl_wire.Wire_id.Epoch.t option
 end
 
 type pending =
@@ -113,6 +119,16 @@ val reset_and_wait
 val close_and_wait
   :  t
   -> Agent_protocol.Developer_repl_wire.Lookup.t
+  -> (unit, Agent_protocol.Error.t) result
+
+(** True when this connection selected the feature and the host advertises
+    the guarded method. The guarded operation never sends an instance-wide
+    Close. It retains the original instance, epoch and key for [retry_close]. *)
+val supports_close_observed_epoch : t -> bool
+
+val close_observed_epoch_and_wait
+  :  t
+  -> Agent_protocol.Developer_repl_wire.Current_epoch.t
   -> (unit, Agent_protocol.Error.t) result
 
 (** Explicit identical-key retry of an owned/adopted pending item. Failure,

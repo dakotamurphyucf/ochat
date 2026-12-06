@@ -20,7 +20,8 @@ type result_selection =
        -> Inference_runtime.Protected_delivery.t)
 
 type live =
-  { invocation : P.Invocation.context
+  { stamp : unit ref
+  ; invocation : P.Invocation.context
   ; binding : C.binding
   ; input : Jsonaf.t
   ; selection : result_selection option
@@ -33,7 +34,8 @@ let with_live_input ~allow_delivery ~(invocation : P.Invocation.t) ~binding ~inp
   let cell =
     Atomic.make
       (Some
-         { invocation = invocation.context
+         { stamp = ref ()
+         ; invocation = invocation.context
          ; binding
          ; input
          ; selection = None
@@ -76,6 +78,51 @@ let current (call : P.Host_invocation.context) binding =
 ;;
 
 let input call ~binding = Option.map (current call binding) ~f:(fun live -> live.input)
+
+module Approval = struct
+  type t = unit ref
+
+  let unavailable message =
+    Error (P.Error.create Permission_denied ~message ~retryable:false ())
+  ;;
+
+  let prepare (invocation : P.Invocation.t) ~binding =
+    let open Result.Let_syntax in
+    let%bind call = P.Host_invocation.of_conversation invocation in
+    match current (P.Host_invocation.context call) binding with
+    | Some live
+      when C.equal_result_contract (C.result_contract binding) Protected_recovery_v1
+           && P.Invocation.equal_context live.invocation invocation.context ->
+      Ok live.stamp
+    | Some _ | None -> unavailable "protected approval input is unavailable"
+  ;;
+
+  let current stamp =
+    Option.bind (Eio.Fiber.get key) ~f:(fun cell ->
+      Option.filter (Atomic.get cell) ~f:(fun live -> phys_equal stamp live.stamp))
+  ;;
+
+  let identity t ~store ~profile_revision =
+    match current t with
+    | None -> unavailable "protected approval identity is unavailable"
+    | Some live ->
+      let context = live.invocation in
+      let committed =
+        Agent_store.Session_store.protected_approval_identity
+          store
+          ~session_id:context.session_id
+          ~generation:context.generation
+          ~profile_revision
+          ~tool_name:context.tool_name
+          ~tool_revision:context.implementation_revision
+          ~resource_fingerprint:(C.permission_fingerprint live.binding)
+          ~input:live.input
+      in
+      (match committed, current t with
+       | Ok digest, Some _ -> Ok digest
+       | _ -> unavailable "protected approval identity is unavailable")
+  ;;
+end
 
 let result call ~binding =
   Option.bind (current call binding) ~f:(fun live -> live.selection)

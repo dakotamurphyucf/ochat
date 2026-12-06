@@ -395,6 +395,7 @@ let%test_module "retained Developer Host policy" =
             ; session_helpers = []
             ; authoring_packages = []
             ; authoring_budget = None
+            ; configuration_choices = None
             ; developer = None
             ; project_sources = None
             ; authoring_project_access = None
@@ -732,6 +733,7 @@ let%test_module "retained Developer Host policy" =
           ~sw
           ~env
           ~store
+          ~existing_only:false
           ~origin:Created
           ~sources:project_sources
           ~content_limits:options.content_limits
@@ -2566,6 +2568,33 @@ let run ctx input =
                      | Finished -> ()
                      | Need_more _ | Rejected _ | Stopped _ ->
                        failwith "replacement trace submission did not finish");
+                    let guarded_close ~epoch ~key =
+                      Repl.close_observed_epoch_and_wait_with_request
+                        phase.host
+                        ~actor:shared.actor
+                        ~instance:(Repl.View.instance reset)
+                        ~expected_epoch:epoch
+                        ~key
+                        ~request_current:(fun () -> true)
+                    in
+                    let rec fill_close_keys attempt =
+                      assert (attempt < 8);
+                      let key = key ("stale-close-" ^ Int.to_string attempt) in
+                      match guarded_close ~epoch:(Repl.View.epoch view) ~key with
+                      | Error rejection
+                        when P.Developer_repl_wire.Observed_close_rejection
+                             .is_epoch_changed
+                               rejection -> fill_close_keys (attempt + 1)
+                      | Error { code = Resource_limit; _ } -> assert (attempt > 0)
+                      | Ok _ | Error _ ->
+                        failwith "superseded Close failed its bounded admission"
+                    in
+                    fill_close_keys 0;
+                    let final_key = key "last-close-slot" in
+                    guarded_close ~epoch:(Repl.View.epoch reset) ~key:final_key
+                    |> required "current Close could not use its reserved key";
+                    guarded_close ~epoch:(Repl.View.epoch reset) ~key:final_key
+                    |> required "current Close could not replay at key capacity";
                     (match trace_snapshot statement_lookup with
                      | Developer_trace_retention.Availability.Unavailable -> ()
                      | Expired | Retained _ ->

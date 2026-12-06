@@ -26,6 +26,10 @@ type post_stream =
 module Tool_dispatch = struct
   type native_runner = Tool_call.Native.t -> payload:string -> Output.t
 
+  type batch_order =
+    | Concurrent
+    | Operation_barrier
+
   type rejection =
     | Invalid_input
     | Pre_tool
@@ -124,6 +128,15 @@ type driver_pending_call_kind =
   ]
 [@@deriving equal]
 
+type tool_gate = (unit, exn) Result.t Eio.Promise.u
+
+type tool_barrier =
+  { start : tool_gate
+  ; settled : tool_gate
+  }
+
+exception Tool_batch_abandoned
+
 type driver_pending_call =
   { seq : int
   ; call_entry : History_entry.t option
@@ -132,6 +145,7 @@ type driver_pending_call =
   ; kind : driver_pending_call_kind
   ; name : string
   ; promise : Tool_dispatch.result Eio.Promise.or_exn
+  ; barrier : tool_barrier option
   }
 
 module SM = Map.M (String)
@@ -181,6 +195,8 @@ type stream_state =
   ; tool_completions : tool_completion SM.t
   ; new_entries_rev : History_entry.t list
   ; pending_calls_rev : driver_pending_call list
+  ; latest_barrier : unit Eio.Promise.or_exn option
+  ; tool_barriers : tool_barrier Queue.t
   ; next_seq : int
   ; run_again : bool
   }
@@ -304,6 +320,7 @@ type ctx =
   ; on_fn_out : Openai.Responses.Function_call_output.t -> unit
   ; on_tool_out : Openai.Responses.Item.t -> unit
   ; on_tool_execution : (Tool_execution_event.t -> unit) option
+  ; tool_batch_order : name:string -> Tool_dispatch.batch_order
   ; authorize_tool :
       kind:Tool_call.Kind.t -> name:string -> payload:string -> call_id:string -> unit
   ; dispatch_tool : Tool_dispatch.t option
@@ -353,6 +370,7 @@ type args =
   ; allocator : History_entry.Allocator.t
   ; id_source : History_entry.Id_source.t
   ; on_tool_execution : (Tool_execution_event.t -> unit) option
+  ; tool_batch_order : name:string -> Tool_dispatch.batch_order
   ; authorize_tool :
       kind:Tool_call.Kind.t -> name:string -> payload:string -> call_id:string -> unit
   ; dispatch_tool : Tool_dispatch.t option
@@ -1331,6 +1349,7 @@ let make_tool_promise
       ~(sw : Eio.Switch.t)
       ~(parallel : bool)
       ~(sem : Eio.Semaphore.t Lazy.t)
+      ~after
       f
   =
   if not parallel
@@ -1341,6 +1360,9 @@ let make_tool_promise
     p)
   else
     Eio.Fiber.fork_promise ~sw (fun () ->
+      Option.iter after ~f:(fun gate ->
+        Eio.Promise.await_exn gate;
+        Eio.Fiber.check ());
       let s = Lazy.force sem in
       Eio.Semaphore.acquire s;
       Fun.protect ~finally:(fun () -> Eio.Semaphore.release s) f)
@@ -1559,23 +1581,61 @@ let make_run_fork ~turn ~(ctx : ctx) ~history_so_far ~invocation ~call_id ~argum
     make_run_fork_admitted ~turn ~ctx ~history_so_far ~invocation ~call_id ~arguments
 ;;
 
-let add_pending
+let schedule_tool
+      (c : ctx)
       (st : stream_state)
-      ~(call_id : string)
-      ~(kind : [ `Function | `Custom ])
-      ~(name : string)
-      ?call_entry
-      ?candidate_key
-      promise
+      ~sem
+      ~order
+      ~call_id
+      ~kind
+      ~name
+      ~call_entry
+      ~candidate_key
+      run
   =
+  let barrier, after, latest_barrier =
+    match order with
+    | Tool_dispatch.Concurrent -> None, st.latest_barrier, st.latest_barrier
+    | Operation_barrier ->
+      let ready, start = Eio.Promise.create () in
+      let finished, settled = Eio.Promise.create () in
+      let barrier = { start; settled } in
+      Queue.enqueue st.tool_barriers barrier;
+      Some barrier, Some ready, Some finished
+  in
+  (* Fork at admission to inherit the exact owning fiber context. Waiting
+     siblings must leave the semaphore available to earlier and nested work. *)
+  let promise =
+    make_tool_promise ~sw:c.sw ~parallel:c.parallel_tool_calls ~sem ~after run
+  in
   let pending =
-    { seq = st.next_seq; call_entry; candidate_key; call_id; kind; name; promise }
+    { seq = st.next_seq
+    ; call_entry = Some call_entry
+    ; candidate_key = Some candidate_key
+    ; call_id
+    ; kind
+    ; name
+    ; promise
+    ; barrier
+    }
   in
   { st with
     pending_calls_rev = pending :: st.pending_calls_rev
+  ; latest_barrier
   ; next_seq = st.next_seq + 1
   ; run_again = true
   }
+;;
+
+let retire_tool_barriers st =
+  (* A caller may catch a stream failure inside its own switch. Wake any parked
+     fibers on that path too, without starting an effect on a failed response. *)
+  let retire gate =
+    ignore (Eio.Promise.try_resolve gate (Error Tool_batch_abandoned) : bool)
+  in
+  Queue.iter st.tool_barriers ~f:(fun { start; settled } ->
+    retire start;
+    retire settled)
 ;;
 
 let dispatch_tool
@@ -2096,7 +2156,10 @@ let accept_inference_candidate
           ; call_alias = Some call_id
           }
       in
-      if Option.is_none rejection && Option.is_none moderated.synthetic_result
+      let eligible =
+        Option.is_none rejection && Option.is_none moderated.synthetic_result
+      in
+      if eligible
       then
         c.on_admitted_call
           Admitted_call.{ attempt = admitted_attempt; parent = inference_parent };
@@ -2150,11 +2213,16 @@ let accept_inference_candidate
                ~on_fork
                ())
       in
-      let promise =
-        make_tool_promise ~sw:c.sw ~parallel:c.parallel_tool_calls ~sem run_tool
+      let order =
+        if eligible && c.parallel_tool_calls
+        then c.tool_batch_order ~name:moderated.name
+        else Tool_dispatch.Concurrent
       in
-      add_pending
+      schedule_tool
+        c
         st
+        ~sem
+        ~order
         ~call_entry:call
         ~candidate_key:(Transcript.Item.key item)
         ~call_id
@@ -2163,7 +2231,7 @@ let accept_inference_candidate
            | Function -> `Function
            | Custom -> `Custom)
         ~name:moderated.name
-        promise)
+        run_tool)
 ;;
 
 let await_calls
@@ -2183,8 +2251,11 @@ let await_calls
       (fun
         _
         (entries_rev, requests_rev, committed_rev)
-        { seq = _; call_entry; candidate_key; call_id; kind; name; promise }
+        { seq = _; call_entry; candidate_key; call_id; kind; name; promise; barrier }
       ->
+      (* Finish stream ingestion and publish earlier results before an
+         operation-wide wait can block the actor's ordinary moderator hooks. *)
+      Option.iter barrier ~f:(fun barrier -> Eio.Promise.resolve_ok barrier.start ());
       let completed = Eio.Promise.await_exn promise in
       let result = completed.Tool_dispatch.output in
       let tool_kind =
@@ -2273,6 +2344,7 @@ let await_calls
       in
       let runtime_requests = completed.runtime_requests @ runtime_requests in
       List.iter runtime_requests ~f:c.on_runtime_request;
+      Option.iter barrier ~f:(fun barrier -> Eio.Promise.resolve_ok barrier.settled ());
       let committed_rev =
         match candidate_key, call_entry with
         | Some key, Some call when retain_pairs || Option.is_some c.on_settled_batch ->
@@ -2383,6 +2455,8 @@ let run_turn (root_ctx : ctx) ~sw ~(history : History_entry.t list) =
           ; tool_completions = Map.empty (module String)
           ; new_entries_rev = []
           ; pending_calls_rev = []
+          ; latest_barrier = None
+          ; tool_barriers = Queue.create ()
           ; next_seq = 0
           ; run_again = false
           }
@@ -2662,34 +2736,47 @@ let run_turn (root_ctx : ctx) ~sw ~(history : History_entry.t list) =
         | result -> result
         | exception Foreground_capacity.Request.Retired -> `Retired
       in
-      let outcome =
-        match c.root_context with
-        | None ->
-          run_request
-            c.inference_context
-            ~select_checkpoint:None
-            ~select_prepared:None
-            ~on_prepared:ignore
-            ~on_dispatch:ignore
-        | Some source ->
-          source.with_context ~previous:c.inference_context ~history:inputs run_request
+      let c, attempt, receipt, settled =
+        Exn.protect
+          ~finally:(fun () -> retire_tool_barriers !st)
+          ~f:(fun () ->
+            let outcome =
+              match c.root_context with
+              | None ->
+                run_request
+                  c.inference_context
+                  ~select_checkpoint:None
+                  ~select_prepared:None
+                  ~on_prepared:ignore
+                  ~on_dispatch:ignore
+              | Some source ->
+                source.with_context
+                  ~previous:c.inference_context
+                  ~history:inputs
+                  run_request
+            in
+            let c, attempt, receipt, checkpoint_entries =
+              match outcome with
+              | `Retired -> raise (Retired_foreground hist)
+              | `Returned result -> result
+            in
+            let settled =
+              match checkpoint_entries with
+              | Some entries -> `Checkpoint entries
+              | None -> `Ordinary (await_calls c ~hist !st)
+            in
+            c, attempt, receipt, settled)
       in
-      let c, attempt, receipt, checkpoint_entries =
-        match outcome with
-        | `Retired -> raise (Retired_foreground hist)
-        | `Returned result -> result
-      in
-      match checkpoint_entries with
-      | Some entries ->
+      match settled with
+      | `Checkpoint entries ->
         c.transcript_scope <- None;
         turn_with_budget
           ~checkpoint_followup:true
           c
           (hist @ List.rev entries)
           ~request_turn_budget
-      | None ->
+      | `Ordinary (new_entries_rev, tool_requests, committed) ->
         let st = !st in
-        let new_entries_rev, tool_requests, committed = await_calls c ~hist st in
         let completion =
           match
             Inference_runtime.Receipt.terminal receipt |> Inference.Event.Terminal.outcome
@@ -2856,6 +2943,7 @@ let setup_ctx ~(sw : Eio.Switch.t) (a : args) =
     ; on_fn_out = a.on_fn_out
     ; on_tool_out = a.on_tool_out
     ; on_tool_execution = a.on_tool_execution
+    ; tool_batch_order = a.tool_batch_order
     ; authorize_tool = a.authorize_tool
     ; dispatch_tool = a.dispatch_tool
     ; redact_tool_payload = a.redact_tool_payload
@@ -2905,6 +2993,7 @@ let run_completion_stream_in_memory_entries
       ?(on_tool_out = fun _ -> ())
       ?(on_history_tool_out = fun _ -> ())
       ?on_tool_execution
+      ?(tool_batch_order = fun ~name:_ -> Tool_dispatch.Concurrent)
       ?(authorize_tool = fun ~kind:_ ~name:_ ~payload:_ ~call_id:_ -> ())
       ?dispatch_tool
       ?(redact_tool_payload = fun ~name:_ payload -> payload)
@@ -3045,6 +3134,7 @@ let run_completion_stream_in_memory_entries
     ; allocator
     ; id_source
     ; on_tool_execution
+    ; tool_batch_order
     ; authorize_tool
     ; dispatch_tool
     ; redact_tool_payload

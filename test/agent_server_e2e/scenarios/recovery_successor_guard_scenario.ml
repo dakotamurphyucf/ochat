@@ -271,6 +271,7 @@ let ordinary_hard_limit env environment =
                   ; requested_mode = Read_only
                   ; subscribe = false
                   ; after_sequence = Some before.counters.event_sequence
+                  ; history_budget = None
                   ; reclaim_token = None
                   ; idempotency_key = Crash_recovery_fixture.key "capacity-failure-replay"
                   })

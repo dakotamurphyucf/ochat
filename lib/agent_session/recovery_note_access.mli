@@ -57,12 +57,12 @@ val check_now
   -> (checked, Agent_protocol.Error.t) result
 
 (** Source management requires the original scoped operator connection and
-    exact attachment. The Actor checks its real current owner lease. *)
+    exact attachment. The Actor checks its current owner writer. *)
 val check_management
   :  t
   -> Session_state.t
   -> owner:Agent_protocol.Session_ref.t
-  -> ( Agent_protocol.Id.Principal.t * Agent_protocol.Id.Attachment.t
+  -> ( Operator_authorization.t * Agent_protocol.Id.Attachment.t
        , Agent_protocol.Error.t )
        result
 

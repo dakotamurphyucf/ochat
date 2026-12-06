@@ -101,47 +101,102 @@ let recurrence_query_limits =
     Agent_protocol.Recurrence_query.max_envelope_bytes
 ;;
 
+let owned_note_method name =
+  List.mem Agent_protocol.Recovery_note_read.Request.methods name ~equal:String.equal
+;;
+
+let owned_note_limits =
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:1024
+    ~max_nodes:1536
+    Agent_protocol.Recovery_note_read.max_envelope_bytes
+;;
+
 let recovery_method name =
-  String.equal name Agent_protocol.Recovery_query.Enable.method_name
+  owned_note_method name
+  || String.equal name Agent_protocol.Recovery_query.Enable.method_name
   || String.equal name Agent_protocol.Recovery_query.List_windows.method_name
   || String.equal name Agent_protocol.Recovery_history_request.method_name
   || String.equal name Agent_protocol.Recovery_text_range.method_name
   || String.equal name Agent_protocol.Recovery_asset_read.method_name
+  || String.equal name Agent_protocol.Recovery_context_facts.method_name
 ;;
 
 let recovery_control_method name =
   let module R = Agent_protocol.Recovery_rollover_control in
-  String.equal name R.Inspect.method_name || String.equal name R.Request.method_name
+  String.equal name R.Inspect.method_name
+  || String.equal name R.Request.method_name
+  || String.equal name R.Checkpoint_request.method_name
   || String.equal name Agent_protocol.Recovery_followup.method_name
+  || String.equal name Agent_protocol.Recovery_context_facts.method_name
 ;;
 
 let recovery_note_share_method method_ =
-  List.mem Agent_protocol.Recovery_note_share_control.Request.methods method_ ~equal:String.equal
+  List.mem
+    Agent_protocol.Recovery_note_share_control.Request.methods
+    method_
+    ~equal:String.equal
+;;
+
+let recovery_note_delivery_method method_ =
+  List.mem
+    Agent_protocol.Recovery_note_delivery_control.Request.methods
+    method_
+    ~equal:String.equal
+;;
+
+let recovery_note_delivery_limits =
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:4096
+    ~max_nodes:8192
+    Agent_protocol.Recovery_note_delivery_control.max_envelope_bytes
+;;
+
+let recovery_note_shared_read_method method_ =
+  String.equal method_ Agent_protocol.Recovery_note_shared_read.method_name
 ;;
 
 let recovery_note_share_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:48 ~max_nodes:96
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:48
+    ~max_nodes:96
     Agent_protocol.Recovery_note_share_control.max_envelope_bytes
 ;;
 
 let recovery_control_limits =
-  query_envelope_limits ~max_depth:16 ~max_fields:108 ~max_nodes:220
+  query_envelope_limits
+    ~max_depth:16
+    ~max_fields:108
+    ~max_nodes:220
     Agent_protocol.Recovery_rollover_control.max_envelope_bytes
 ;;
 
 let recovery_envelope_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:516 ~max_nodes:1032
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:516
+    ~max_nodes:1032
     (Agent_protocol.Recovery_query.max_page_bytes + 512)
 ;;
 
 let history_envelope_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:2052 ~max_nodes:65544
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:2052
+    ~max_nodes:65544
     (Agent_protocol.Recovery_query.max_page_bytes + 512)
 ;;
 
 (* A UTF-8 byte can expand to six JSON bytes when escaped. *)
 let text_range_limits =
-  query_envelope_limits ~max_depth:18 ~max_fields:64 ~max_nodes:128 ((6 * Agent_protocol.History_text.max_slice_bytes) + 512)
+  query_envelope_limits
+    ~max_depth:18
+    ~max_fields:64
+    ~max_nodes:128
+    ((6 * Agent_protocol.History_text.max_slice_bytes) + 512)
 ;;
 
 let asset_read_limits =
@@ -163,6 +218,19 @@ let operator_query_limits method_ =
   then Some ("Recovery", asset_read_limits)
   else if recovery_control_method method_
   then Some ("Recovery", recovery_control_limits)
+  else if owned_note_method method_
+  then Some ("Recovery note", owned_note_limits)
+  else if recovery_note_shared_read_method method_
+  then
+    Some
+      ( "Shared recovery note"
+      , query_envelope_limits
+          ~max_depth:12
+          ~max_fields:48
+          ~max_nodes:96
+          (Agent_protocol.Recovery_note_shared_read.max_reply_bytes + 512) )
+  else if recovery_note_delivery_method method_
+  then Some ("Recovery note delivery", recovery_note_delivery_limits)
   else if recovery_note_share_method method_
   then Some ("Recovery note share", recovery_note_share_limits)
   else if recovery_method method_
@@ -255,15 +323,31 @@ let run_command t ?actor ?on_release ~context command =
   Command_handler.handle t.handler ?actor ?on_release ~context ~inference_budget command
 ;;
 
-let dispatch_command t ?actor ~context command =
-  run_command t ?actor ~context command
-;;
-
+let dispatch_command t ?actor ~context command = run_command t ?actor ~context command
 let decode method_ params = Agent_protocol.Command.of_method_and_params ~method_ ~params
 
 let inference_method method_ =
   String.equal method_ "session.inference_summary"
   || String.equal method_ "session.inference_observations"
+;;
+
+let bounded_history_response ~context (request : Agent_protocol.Envelope.request) response
+  =
+  let module P = Agent_protocol in
+  let fits cap = Subscribed_history_response.fits_envelope ~frame:cap in
+  match Connection_context.bounded_history_cap context with
+  | None -> Ok (Some response)
+  | Some cap when fits cap response -> Ok (Some response)
+  | Some cap ->
+    let failure =
+      P.Error.create
+        Resource_limit
+        ~message:"bounded session response exceeds the negotiated frame"
+        ~retryable:false
+        ()
+    in
+    let response = P.Envelope.failure ~id:request.P.Envelope.id failure in
+    if fits cap response then Ok (Some response) else Error failure
 ;;
 
 let request t ?actor ~on_release context (request : Agent_protocol.Envelope.request) =
@@ -399,9 +483,17 @@ let request t ?actor ~on_release context (request : Agent_protocol.Envelope.requ
     Ok (Some response))
   else (
     let query = inference_method request.method_ in
+    let decoded = decode request.method_ request.params in
+    let bounded =
+      Result.ok decoded
+      |> Option.exists ~f:Agent_protocol.Command.requests_bounded_history
+    in
     let outcome =
       let open Result.Let_syntax in
-      let%bind command = decode request.method_ request.params in
+      let%bind command = decoded in
+      let%bind () =
+        if bounded then bounded_request_id ~family:"bounded history" request.id else Ok ()
+      in
       let%bind () = t.admit command in
       if query
       then (
@@ -418,7 +510,9 @@ let request t ?actor ~on_release context (request : Agent_protocol.Envelope.requ
         |> Agent_protocol.Envelope.success ~id:request.id
       | Error error -> Agent_protocol.Envelope.failure ~id:request.id error
     in
-    if query
+    if bounded
+    then bounded_history_response ~context request response
+    else if query
     then
       (* A correlated error may itself exceed the policy for a huge request ID.
        Refuse publication through the transport error path in that case. *)
@@ -513,6 +607,7 @@ module Output = struct
         { id : Agent_protocol.Envelope.Request_id.t
         ; envelope : Agent_protocol.Envelope.t
         ; check : unit -> (unit, Agent_protocol.Error.t) result
+        ; unavailable : Agent_protocol.Error.t -> Agent_protocol.Error.t
         }
 
   let immediate envelope = Immediate envelope
@@ -522,22 +617,31 @@ module Output = struct
     | Checked _ -> true
   ;;
 
+  let unavailable () =
+    Agent_protocol.Error.create
+      Permission_denied
+      ~message:"response authority is no longer available"
+      ~retryable:false
+      ()
+  ;;
+
   let materialize = function
     | Immediate envelope -> envelope
-    | Checked { id; envelope; check } ->
+    | Checked { id; envelope; check; unavailable } ->
       (match check () with
        | Ok () -> envelope
-       | Error _ ->
-         Agent_protocol.Envelope.failure ~id
-           (Agent_protocol.Error.create Permission_denied
-              ~message:"recovery result is no longer available" ~retryable:false ()))
+       | Error failure -> Agent_protocol.Envelope.failure ~id (unavailable failure))
   ;;
 end
 
 let dispatch_output t ?actor ~context = function
   | Agent_protocol.Envelope.Request value ->
     let%bind.Result () =
-      if recovery_method value.method_ || recovery_note_share_method value.method_
+      if
+        recovery_method value.method_
+        || recovery_note_share_method value.method_
+        || recovery_note_delivery_method value.method_
+        || recovery_note_shared_read_method value.method_
       then bounded_request_id ~family:"recovery" value.id
       else Ok ()
     in
@@ -547,7 +651,19 @@ let dispatch_output t ?actor ~context = function
     Option.map response ~f:(fun envelope ->
       match !release, envelope with
       | Some check, Agent_protocol.Envelope.Response { outcome = Ok _; id } ->
-        Output.Checked { id; envelope; check }
+        let unavailable =
+          let module Recurrence = Agent_protocol.Recurrence_control in
+          if recovery_note_shared_read_method value.method_
+          then fun _ -> Agent_protocol.Recovery_note_shared_read.unavailable ()
+          else if
+            List.mem Recurrence.Request.methods value.method_ ~equal:String.equal
+            && Connection_context.feature_selected
+                 context
+                 Recurrence.Features.acknowledgement
+          then fun failure -> Recurrence.Acknowledgement.unavailable failure
+          else fun _ -> Output.unavailable ()
+        in
+        Output.Checked { id; envelope; check; unavailable }
       | _ -> Output.immediate envelope)
   | Notification value ->
     notification t ?actor context value |> Result.map ~f:(Option.map ~f:Output.immediate)
@@ -599,6 +715,7 @@ let dispatch_schedule t = function
                | Task_observe _
                | Reset_and_wait _
                | Close_and_wait _
+               | Close_observed_epoch_and_wait _
                | Watch _
                | Unwatch _ )
            | Error _ -> Immediate)))

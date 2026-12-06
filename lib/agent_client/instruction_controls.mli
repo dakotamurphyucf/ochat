@@ -13,6 +13,12 @@ val create
   -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
   -> t
 
+val create_selected
+  :  Connection.Selected_session.t
+  -> session_id:Agent_protocol.Id.Session.t
+  -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
+  -> t
+
 val inspect
   :  t
   -> (Agent_protocol.Instruction_control.View.t, Agent_protocol.Error.t) result
@@ -28,6 +34,16 @@ val capture
   :  t
   -> Agent_protocol.Instruction_control.Source_request.t
   -> (Agent_protocol.Instruction_control.Capture.t, Agent_protocol.Error.t) result
+
+(** Read one member of a specific capture on the original session generation.
+    The host rechecks source access and the full capture identity. Changed
+    source or a retired generation fails without returning replacement text. *)
+val preview
+  :  t
+  -> expected_generation:int
+  -> Agent_protocol.Instruction_control.Capture.t
+  -> member:Agent_protocol.Instruction_control.Member.t
+  -> (Agent_protocol.Instruction_control.Preview.t, Agent_protocol.Error.t) result
 
 (** Caller retains the exact key, generation, expected revision and Capture
     across a lost reply/reconnect. No method generates a replacement key on

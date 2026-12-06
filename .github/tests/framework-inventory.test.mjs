@@ -12,7 +12,7 @@ import {
 } from "../scripts/framework-inventory.mjs";
 import { createPlan } from "../scripts/framework-shards.mjs";
 
-const root = { path: "dune", text: "(dirs :standard \\ website scratch)" };
+const root = { path: "dune", text: "(dirs :standard .github \\ website scratch)\n(data_only_dirs .github)" };
 function files(text, owner = "test/example") {
   return [root, { path: `${owner}/dune`, text }];
 }
@@ -28,6 +28,7 @@ test("inventory includes normal alias owners in every layer, including an explic
       "test/a",
       "test/fixture",
       "bench",
+      ".github/x",
       "website/x",
       "scratch/x",
     ].map((owner) => ({
@@ -72,6 +73,23 @@ test("support libraries, executable fixtures and opt-in qualification aliases do
   ]) {
     assert.deepEqual(inventoryFromFiles(files(text)), [
       { id: "test/example", alias: "@@test/example/runtest" },
+    ]);
+  }
+});
+
+test("desktop-only test stanzas stay out of the normal plan", () => {
+  const gate = "(enabled_if (= %{env:OCHAT_DESKTOP=false} true))";
+  const desktop = `
+    (library (name native_checks) ${gate} (inline_tests))
+    (test (name native_fixture) ${gate})
+  `;
+  assert.deepEqual(inventoryFromFiles(files(desktop, "desktop/tests")), []);
+  for (const additional of [
+    "(test (name ordinary))",
+    "(test (name ordinary) (enabled_if (= %{env:OCHAT_DESKTOP=true} true)))",
+  ]) {
+    assert.deepEqual(inventoryFromFiles(files(desktop + additional, "desktop/tests")), [
+      { id: "desktop/tests", alias: "@@desktop/tests/runtest" },
     ]);
   }
 });
@@ -236,6 +254,12 @@ test("inventory rejects traversal changes and malformed or duplicate sources", (
       { ...root, text: "(dirs :standard \\ website scratch test)" },
     ]),
   );
+  assert.throws(() => inventoryFromFiles([{ ...root, text: root.text.split("\n")[0] }]));
+  assert.throws(() =>
+    inventoryFromFiles([
+      { ...root, text: root.text.replace("data_only_dirs .github", "data_only_dirs test") },
+    ]),
+  );
   assert.throws(() => inventoryFromFiles([{ ...root, text: "" }]));
   assert.throws(() => inventoryFromFiles([root, root]));
   assert.throws(() =>
@@ -271,7 +295,7 @@ test("tracked implicit Cram directories and symlinked Dune sources fail closed",
   }
 });
 
-test("committed inventory covers binary/library owners and omits support-only directories", () => {
+test("committed inventory covers binary/library owners and omits support and opt-in directories", () => {
   const inventory = discoverInventory(
     fileURLToPath(new URL("../../", import.meta.url)),
   );
@@ -289,6 +313,7 @@ test("committed inventory covers binary/library owners and omits support-only di
     );
   for (const owner of [
     ".",
+    "desktop/controller/test",
     "lib/agent_protocol",
     "test/chatml_extensibility_fixtures",
   ])

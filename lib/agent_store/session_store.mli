@@ -85,6 +85,25 @@ val current_schema_version : int
 val current_metadata_schema_version : int
 val data_root : t -> Data_root.t
 val server_id : t -> Agent_protocol.Id.Server.t
+
+module Authoring_root_recovery : sig
+  type store = t
+  type t
+
+  (** Load or create the private issuer under the exact current Store lock.
+      Malformed or insecure identity storage makes recovery unavailable. *)
+  val create : store -> sw:Eio.Switch.t -> (t, Store_error.t) result
+
+  (** Host-only comparison. Re-observes the configured Store path and exact
+      live lock on the retained Store directory. May yield. [None] on lost custody. *)
+  val bind
+    :  t
+    -> credential:Chatml_source.Digest.t
+    -> configured_root:string
+    -> directory:string
+    -> Chatml_source.Digest.t option
+end
+
 val session_index : t -> Session_index.t
 
 (** A purpose-specific commitment for an authenticated session's actual
@@ -398,8 +417,6 @@ val owns_handle : t -> Handle.t -> bool
     Store/Handle ownership, locks, existing uncertainty and publication health. *)
 val retained_lifecycle_available : t -> Handle.t -> bool
 
-(** Create a bounded reader beneath an owned live session directory using
-    the issuing Store's filesystem. This does not grant transcript access. *)
 (** Serialize the private recovery asset journal for this actual retained
     Handle. Check physical ownership before and after the borrow; [f] must not
     recurse or await its owning actor. Acquire this borrow before Blob Store
@@ -418,6 +435,8 @@ val try_with_recovery_assets
   -> f:(env:Eio_unix.Stdenv.base -> ('a, Store_error.t) result)
   -> ('a option, Store_error.t) result
 
+(** Create a bounded reader beneath an owned live session directory using
+    the issuing Store's filesystem. This does not grant transcript access. *)
 val retained_reader
   :  t
   -> handle:Handle.t

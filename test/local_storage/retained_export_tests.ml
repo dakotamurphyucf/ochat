@@ -47,7 +47,7 @@ let%expect_test "archived retained export survives missing workspace without act
             ()
           |> protocol_ok
         in
-        let session_id, stale_attachment =
+        let original, stale_attachment =
           Eio.Switch.run (fun sw ->
             let daemon = start sw Execute in
             let client = connection daemon (principal ()) in
@@ -77,12 +77,20 @@ let%expect_test "archived retained export survives missing workspace without act
                      })
                 |> protocol_ok
                 |> ignore;
-                session.id, attachment.id))
+                session, attachment.id))
         in
+        let session_id = original.P.Session.id in
         Eio.Path.rmtree Eio.Path.(Eio.Stdenv.fs env / workspace);
         Eio.Switch.run (fun sw ->
           let daemon = start sw On_demand in
           let client = connection daemon (principal ()) in
+          let reader =
+            connection
+              daemon
+              (principal_with_scopes
+                 (P.Id.Principal.to_string (principal ()).id)
+                 (P.Scope.Set.of_list [ View_session_transcript; Own_sessions ]))
+          in
           let foreign =
             connection
               daemon
@@ -92,12 +100,14 @@ let%expect_test "archived retained export survives missing workspace without act
           in
           Exn.protect
             ~finally:(fun () ->
+              C.Connection.close reader;
               C.Connection.close foreign;
               C.Connection.close client;
               D.shutdown daemon |> protocol_ok)
             ~f:(fun () ->
               initialize client;
               initialize foreign;
+              initialize reader;
               let export connection session_id =
                 C.Admin.export_session
                   connection
@@ -107,14 +117,43 @@ let%expect_test "archived retained export survives missing workspace without act
                   ~history:None
               in
               let result = export client session_id |> protocol_ok in
-              let output = Buffer.create 256 in
-              C.Blob_download.download
-                ~connection:client
-                ~session_id
-                ~attachment_id:None
-                ~blob:result.blob
-                ~output:(Eio.Flow.buffer_sink output)
-              |> protocol_ok;
+              let initialized = C.Connection.initialization client |> Option.value_exn in
+              let reference =
+                P.Session_ref.create ~server_id:initialized.server_id ~session_id
+              in
+              let checked connection generation =
+                let expected =
+                  P.Session_lifecycle.Expected.create
+                    ~reference
+                    ~generation
+                    ~session_revision:result.session_revision
+                    ~lifecycle_revision:P.Session_lifecycle.Revision.one
+                  |> protocol_ok
+                in
+                C.Canonical_export.read_retained_view
+                  connection
+                  ~expected
+                  ~limits:Document_schema.Limits.default
+                  ~checkpoint:Eio.Fiber.check
+              in
+              let snapshot =
+                checked client original.generation
+                |> protocol_ok
+                |> P.Public.Snapshot.fields
+              in
+              let projected =
+                checked reader original.generation
+                |> protocol_ok
+                |> P.Public.Snapshot.fields
+              in
+              let visible_entries =
+                List.map projected.canonical_history.entries ~f:(fun entry ->
+                  match entry.body with
+                  | Visible _ -> "visible"
+                  | Redacted _ -> "redacted"
+                  | Full _ -> "full"
+                  | Oversized _ -> "oversized")
+              in
               let stale =
                 C.Connection.request_without_history
                   client
@@ -128,18 +167,51 @@ let%expect_test "archived retained export survives missing workspace without act
               in
               let hidden = export foreign session_id in
               let absent = export client (P.Id.Session.create ()) in
-              let valid_json =
-                Result.try_with (fun () -> Jsonaf.of_string (Buffer.contents output))
-                |> Result.is_ok
-              in
               print_s
                 [%sexp
-                  (( valid_json
+                  (( P.Id.Session.equal snapshot.session.id session_id
+                   , visible_entries
+                   , status (checked client (original.generation + 1))
                    , status stale
                    , status hidden
                    , status absent
                    , (Agent_server.Session_registry.stats (D.registry daemon)).loaded
                    , !calls )
-                   : bool * string * string * string * int * int)]))));
-  [%expect {| (true permission_denied permission_denied session_not_found 0 0) |}]
+                   : bool * string list * string * string * string * string * int * int)]))));
+  [%expect
+    {|
+    (true (visible) conflict permission_denied permission_denied
+     session_not_found 0 0)
+    |}]
+;;
+
+let%expect_test "losing export approval after staging preserves the destination" =
+  Eio_main.run (fun env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let parent = Eio.Path.(Eio.Stdenv.fs env / temporary_root env) in
+    Exn.protect
+      ~finally:(fun () -> Eio.Path.rmtree parent)
+      ~f:(fun () ->
+        let path = Eio.Path.(parent / "session.chatmd") in
+        Eio.Path.save ~create:(`Exclusive 0o600) path "previous";
+        let result =
+          C.Blob_download.install_atomic_guarded
+            ~path
+            ~download:(fun output ->
+              Eio.Flow.copy_string "new transcript" output;
+              Ok ())
+            ~publish:(fun ~temporary ~path ->
+              print_s
+                [%sexp (Eio.Path.load temporary : string), (Eio.Path.load path : string)];
+              Or_error.error_string "authority revoked")
+        in
+        print_s
+          [%sexp
+            (Result.is_error result : bool)
+          , (Eio.Path.read_dir parent : string list)
+          , (Eio.Path.load path : string)]));
+  [%expect
+    {|
+    ("new transcript" previous)
+    (true (session.chatmd) previous) |}]
 ;;

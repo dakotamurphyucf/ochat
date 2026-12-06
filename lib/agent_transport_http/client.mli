@@ -25,3 +25,12 @@ val connect
   -> bearer_token:string option
   -> notification_capacity:int
   -> (Agent_client.Connection.t, Agent_protocol.Error.t) result
+
+(** Open only the RPC lane needed to verify an Initialize. The caller owns and
+    closes the returned client. It cannot attach or receive notifications. *)
+val connect_probe
+  :  sw:Eio.Switch.t
+  -> env:Eio_unix.Stdenv.base
+  -> uri:Uri.t
+  -> bearer_token:string option
+  -> (Agent_client.Connection.t, Agent_protocol.Error.t) result

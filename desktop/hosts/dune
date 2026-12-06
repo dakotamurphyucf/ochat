@@ -1,0 +1,14 @@
+(library
+ (name ochat_desktop_hosts)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  eio
+  eio.unix
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_transport_client
+  ochat.document_schema
+  ochat.private_storage)
+ (preprocess
+  (pps ppx_jane)))

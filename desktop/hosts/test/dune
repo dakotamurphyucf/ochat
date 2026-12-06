@@ -1,0 +1,30 @@
+(executable
+ (name runtime_hosts_test)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  digestif
+  eio
+  eio.unix
+  eio_main
+  mirage-crypto-rng.unix
+  mtime
+  uri
+  agent_server_test_support
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.agent_store
+  ochat.agent_transport_http
+  ochat.document_schema
+  ochat.operator_authorization
+  ochat.openai
+  ochat.private_storage
+  ochat_desktop_hosts
+  ochat_desktop_session)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-hosts)
+ (action (run %{exe:runtime_hosts_test.exe})))

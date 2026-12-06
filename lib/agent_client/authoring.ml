@@ -62,6 +62,14 @@ let create connection =
 
 let capabilities t = Authoring_connection.capabilities t.endpoint
 
+let feature_selected t feature =
+  Result.is_ok (Authoring_connection.require_feature t.endpoint feature)
+;;
+
+let is_on_connection t connection =
+  Authoring_connection.is_on_connection t.endpoint connection
+;;
+
 let is_current_context t (expected : P.Context.Expected.t) =
   Eio.Mutex.use_ro t.mutex (fun () ->
     match require_connection t, Hashtbl.find t.contexts expected.context_id with
@@ -158,6 +166,20 @@ let roots t =
     | Error _ as failure -> failure)
 ;;
 
+let root_recovery_binding t ~root =
+  with_request_lock t (fun () ->
+    let open Result.Let_syntax in
+    let%bind () =
+      Authoring_connection.require_feature t.endpoint P.Features.root_recovery
+    in
+    let request = P.Source_read.Root_recovery.Request.create ~root in
+    match send t (W.Request.Root_recovery request) with
+    | Ok (W.Response.Root_recovery result) when Id.Authoring_root.equal result.root root
+      -> Ok result.binding
+    | Ok _ -> incompatible "authoring root recovery result changed root"
+    | Error _ as failure -> failure)
+;;
+
 let list_host_members t (request : P.Source_read.Host_list_request.t) =
   with_request_lock t (fun () ->
     match send t (W.Request.Host_list request) with
@@ -219,7 +241,7 @@ let close_context t (request : P.Context.Close_request.t) =
     | Ok (W.Response.Context_close result)
       when Id.Authoring_context.equal result.id request.expected.context_id
            && Id.Server.equal result.host t.host
-           && result.generation = request.expected.generation + 1 ->
+           && Int.equal result.generation request.expected.generation ->
       Hashtbl.remove t.contexts result.id;
       Ok result
     | Ok _ -> incompatible "authoring close returned a foreign generation"
@@ -385,6 +407,15 @@ let analyze t (request : P.Analysis.Analyze.Request.t) =
     let%bind () = require_current t expected in
     match send t (W.Request.Analyze request) with
     | Ok (W.Response.Analyze result) ->
+      let%bind () =
+        match result with
+        | P.Analysis.Analyze.Complete { diagnostics; _ }
+        | P.Analysis.Analyze.Failed { diagnostics; _ }
+          when List.exists diagnostics ~f:(fun diagnostic ->
+                 Option.is_some (P.Analysis.Diagnostic.repair diagnostic)) ->
+          Authoring_connection.require_feature t.endpoint P.Features.diagnostic_repairs
+        | _ -> Ok ()
+      in
       let valid =
         match result with
         | P.Analysis.Analyze.Complete { capture; _ }
@@ -467,6 +498,16 @@ let query_semantics t (request : P.Analysis.Query.Request.t) =
     let evidence = P.Analysis.Query.Request.evidence request in
     let expected = query_context evidence in
     let%bind () = require_semantic t in
+    let%bind () =
+      match P.Analysis.Query.Request.kind request with
+      | Navigate _ ->
+        Authoring_connection.require_feature t.endpoint P.Features.binding_navigation
+      | Authored_type_at ->
+        Authoring_connection.require_feature t.endpoint P.Features.authored_type_at
+      | Check_configured_exports ->
+        Authoring_connection.require_feature t.endpoint P.Features.configured_exports
+      | _ -> Ok ()
+    in
     let%bind () = require_current t expected in
     if not (current_target t expected (query_target evidence))
     then incompatible "query evidence is not current for this context"

@@ -11,6 +11,12 @@ val load_or_create
   -> Session_store.t
   -> (Agent_protocol.Id.Principal.t, Store_error.t) result
 
+(** Verify the original operator without minting a replacement identity. *)
+val load_existing
+  :  env:Eio_unix.Stdenv.base
+  -> Session_store.t
+  -> (Agent_protocol.Id.Principal.t, Store_error.t) result
+
 (** Read-only preflight before host composition. An absent root may be created
     privately by the store; existing roots must prove native local ownership. *)
 val validate_root

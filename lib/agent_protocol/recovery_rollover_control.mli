@@ -2,6 +2,7 @@
 open! Core
 
 val feature : string
+val checkpoint_feature : string
 val max_envelope_bytes : int
 
 module Basis : sig
@@ -44,6 +45,22 @@ module Request : sig
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
+(** Explicitly checkpoint the reviewed canonical cut and roll over without
+    adding note selections. There is no force or archive-only option. *)
+module Checkpoint_request : sig
+  val method_name : string
+
+  type t =
+    { expected : Basis.t
+    ; attachment_id : Id.Attachment.t
+    ; key : Idempotency_key.t
+    }
+
+  val session : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
 module Receipt : sig
   type failure =
     | Basis_changed
@@ -79,6 +96,11 @@ module Receipt : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+
+  val validate_checkpoint
+    :  t
+    -> request:Checkpoint_request.t
+    -> (unit, Protocol_error.t) result
 end
 
 module Capacity : sig
@@ -133,6 +155,16 @@ module Capacity : sig
 end
 
 module Status : sig
+  (** Only present when the checkpoint feature was negotiated. [Can_checkpoint]
+      permits an attempt at this observation. The explicit action validates the
+      canonical proof and durable publication limits. *)
+  type checkpoint =
+    | Can_checkpoint
+    | Writer_required
+    | Settled_window_required
+    | Durable_checkpoint_unavailable
+  [@@deriving equal, sexp_of]
+
   type actions =
     { rollover : bool
     ; force : bool
@@ -153,10 +185,16 @@ module Status : sig
   type t = private
     { session : Session_ref.t
     ; view : view
+    ; checkpoint : checkpoint option
     }
   [@@deriving equal, sexp_of]
 
-  val create : Session_ref.t -> view -> (t, Protocol_error.t) result
+  val create
+    :  ?checkpoint:checkpoint
+    -> Session_ref.t
+    -> view
+    -> (t, Protocol_error.t) result
+
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Inspect.t -> (unit, Protocol_error.t) result

@@ -121,6 +121,55 @@ let citation = function
   | Canonical citation | Prepared { citation; _ } -> citation
 ;;
 
+let item_limits ~max_payload_bytes =
+  D.Limits.create
+    ~max_bytes:(Int.min max_payload_bytes (4 * 1024 * 1024))
+    ~max_fields:65_536
+    ~max_nodes:131_072
+    ~max_depth:64
+  |> Result.map_error ~f:(fun _ -> Source.Limit)
+;;
+
+type ordinary_canonical =
+  | Non_message
+  | Hidden_message
+  | Ordinary_message
+
+let ordinary_canonical work ~max_payload_bytes (row : P.History.entry) =
+  match row.role, row.kind, row.provenance with
+  | (User | Assistant), Message, Canonical ->
+    if row.redacted
+    then Ok Hidden_message
+    else
+      let open Result.Let_syntax in
+      let%bind limits = item_limits ~max_payload_bytes in
+      (match classify work ~limits ~view:Ordinary row with
+       | Ok _ -> Ok Ordinary_message
+       | Error Source.Unavailable -> Ok Non_message
+       | Error _ as failure -> failure)
+  | _ -> Ok Non_message
+;;
+
+let canonical_excerpt work ~max_payload_bytes citation row =
+  let open Result.Let_syntax in
+  let%bind limits = item_limits ~max_payload_bytes in
+  let%bind item =
+    project work ~limits ~view:Ordinary ~max_text_bytes:max_item_text_bytes row
+  in
+  match List.find item.parts ~f:(fun part -> not (String.is_empty part.text)) with
+  | None -> Ok None
+  | Some part ->
+    let request =
+      P.Recovery_text_range.create
+        citation
+        ~part:part.index
+        ~start:0
+        ~stop:(String.length part.text)
+        ()
+    in
+    Result.map request ~f:Option.some |> Result.map_error ~f:(fun _ -> Source.Corrupt)
+;;
+
 let resolve_selected
       ?allowance
       ?(max_text_bytes = max_item_text_bytes)
@@ -136,14 +185,7 @@ let resolve_selected
   then Error Source.Limit
   else
     let open Result.Let_syntax in
-    let%bind limits =
-      D.Limits.create
-        ~max_bytes:(Int.min max_payload_bytes (4 * 1024 * 1024))
-        ~max_fields:65_536
-        ~max_nodes:131_072
-        ~max_depth:64
-      |> Result.map_error ~f:(fun _ -> Source.Limit)
-    in
+    let%bind limits = item_limits ~max_payload_bytes in
     let visible = Recovery_ordinary_selection.visible (citation selection) in
     let current () = current selection view in
     let resolve allowance =

@@ -28,6 +28,10 @@ let read t selection =
     ~f:(fun note -> note.content)
 ;;
 
+let has_head t selection =
+  Result.is_ok (find_note (D.Extension_carrier.value t) selection)
+;;
+
 let list t =
   let state = D.Extension_carrier.value t in
   List.sort state.notes ~compare:(fun first second ->

@@ -65,6 +65,7 @@ let attach t client name =
   let kind =
     match replay with
     | Agent_protocol.Public.Result.Attach.Snapshot _ -> "snapshot"
+    | Bounded_snapshot _ -> "bounded_snapshot"
     | Events _ -> "events"
     | Current -> "current"
   in

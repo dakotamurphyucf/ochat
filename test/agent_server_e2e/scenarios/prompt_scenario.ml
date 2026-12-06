@@ -219,6 +219,7 @@ let attach_result connection session ~key =
       ; requested_mode = Read_write
       ; subscribe = false
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key (key ^ ":attach")
       }
@@ -300,6 +301,7 @@ let upgrade_result connection session ~key ~expected_revision ~target_revision =
       ; expected_revision
       ; target_revision
       ; allow_migration = true
+      ; require_current_catalog = false
       ; idempotency_key = idempotency_key (key ^ ":upgrade")
       }
   in

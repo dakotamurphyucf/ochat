@@ -10,6 +10,7 @@ import {
   chooseChecks,
   requireSelectedJobs,
 } from "../scripts/ci-policy.mjs";
+import { desktopImpact } from "../scripts/desktop-policy.mjs";
 import {
   changedPaths,
   documentationOnlyPaths,
@@ -199,24 +200,40 @@ test("real git diffs preserve rename source, deleted paths, filenames with space
     git(["config", "user.email", "fixture@example.invalid"]);
     git(["config", "user.name", "CI fixture"]);
     fs.mkdirSync(path.join(directory, "website/planning"), { recursive: true });
+    fs.mkdirSync(path.join(directory, "desktop/resources"), { recursive: true });
     fs.writeFileSync(
       path.join(directory, "website/planning/old name.md"),
       "original",
     );
     fs.writeFileSync(path.join(directory, "runtime.ml"), "runtime");
+    fs.writeFileSync(path.join(directory, "desktop/resources/old icon.png"), "icon");
+    fs.writeFileSync(path.join(directory, "desktop/pins.json"), "pins");
     const base = commit("base");
     fs.renameSync(
       path.join(directory, "website/planning/old name.md"),
       path.join(directory, "published.md"),
     );
     fs.unlinkSync(path.join(directory, "runtime.ml"));
+    fs.renameSync(
+      path.join(directory, "desktop/resources/old icon.png"),
+      path.join(directory, "website/planning/old icon.png"),
+    );
+    fs.unlinkSync(path.join(directory, "desktop/pins.json"));
     const head = commit("move and delete");
-    assert.deepEqual(changedPaths(base, head, git).sort(), [
+    const paths = changedPaths(base, head, git);
+    assert.deepEqual(paths.sort(), [
+      "desktop/pins.json",
+      "desktop/resources/old icon.png",
       "published.md",
       "runtime.ml",
+      "website/planning/old icon.png",
       "website/planning/old name.md",
     ]);
-    assert.equal(classifyPaths(changedPaths(base, head, git)).framework, true);
+    assert.equal(classifyPaths(paths).framework, true);
+    assert.equal(desktopImpact(paths), "product");
+    assert.equal(desktopImpact(paths.filter((file) => file.endsWith("old icon.png"))), "product");
+    assert.equal(desktopImpact(paths.filter((file) => file.endsWith("pins.json"))), "product");
+    assert.equal(desktopImpact(changedPaths(head, base, git)), "product");
     git(["checkout", "-qb", "other", base]);
     fs.writeFileSync(path.join(directory, "unrelated"), "base branch advanced");
     const other = commit("other");
@@ -295,9 +312,11 @@ test("documentation proofs apply only to their own baseline and never mask mixed
   assert.equal(classifyPaths([doc]).framework, true);
   for (const file of [
     ".github/scripts/ci-policy.mjs",
+    ".github/scripts/desktop-policy.mjs",
     ".github/scripts/select-checks.mjs",
     ".github/scripts/docs-diff.mjs",
     ".github/tests/ci-policy.test.mjs",
+    ".github/tests/desktop-ci.test.mjs",
     ".github/tests/docs-diff.test.mjs",
   ]) {
     const selected = classifyPaths([file]);
@@ -381,6 +400,7 @@ test("documentation proof uses exact regular Git blobs and fails closed for move
       [false, true, true],
     );
     assert.deepEqual(report.documentationPaths, [doc]);
+    assert.equal(report.desktop, "skip");
     fs.rmSync(path.join(directory, ".ci-evidence"), { recursive: true });
     assert.deepEqual(
       documentationOnlyPaths(base, prose, [doc], () => {

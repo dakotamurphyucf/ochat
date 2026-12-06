@@ -490,7 +490,9 @@ let%test_unit "catalog program capture borrows its live scope and cleans up fail
         prepare
           ~prepare_programs:(fun scope captured ->
             borrow scope captured;
-            let module Custody = Agent_session.Prompt_program_custody in
+            let module Custody =
+              Prompt_program_custody_test_support.Prompt_program_custody
+            in
             let value = Owner.Capture.value captured in
             let parsed = Builder.Capture.root value in
             let root = Prompt.Chat_markdown.Parsed.root_input parsed in

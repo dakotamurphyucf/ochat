@@ -152,6 +152,228 @@ let certified_request snapshot contract source ~byte_offset ~kind ~max_items =
   |> wire_ok
 ;;
 
+let%expect_test "checked navigation follows exact cross-file bindings and shadowing" =
+  let contract = H.contract () in
+  let entry =
+    "let first = Catalog.identity(3);; let second = Consumer.invoke(4);; let shadow = \
+     fun identity -> identity(5);; let last = Catalog.identity(6)"
+  in
+  let consumer = "let invoke value = Catalog.identity(value)" in
+  let input =
+    H.input
+      contract
+      [ ( "entry.chatml"
+        , entry
+        , [ "Catalog", "catalog.chatml"; "Consumer", "consumer.chatml" ] )
+      ; "catalog.chatml", "let identity value = value", []
+      ; "consumer.chatml", consumer, [ "Catalog", "catalog.chatml" ]
+      ]
+  in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let first = String.substr_index_exn entry ~pattern:"identity(3)" in
+  let last = String.substr_index_exn entry ~pattern:"identity(6)" in
+  let shadow = String.substr_index_exn entry ~pattern:"identity(5)" in
+  let source_of_site site =
+    let native = W.Site.native site in
+    let source = W.Byte_range.source native |> P.Authoring.Source.id in
+    S.Id.relative_path source, W.Byte_range.start_byte native
+  in
+  let query_navigation purpose ~byte_offset ~after ~start ~max_items =
+    let request =
+      certified_request
+        snapshot
+        contract
+        source
+        ~byte_offset
+        ~kind:(Navigate { purpose; coordinates = Compiled_source; after })
+        ~max_items
+    in
+    let payload =
+      Q.navigate
+        snapshot
+        ~request
+        ~compiled_point:(Some (wire_source source, byte_offset))
+        ~start
+        ~next_cursor:(fun next -> P.Page.Cursor.of_string (Int.to_string next))
+        ~sites:(site_projection (A.Snapshot.sources snapshot))
+        ~limits:(limits ())
+        ~checkpoint:ignore
+      |> ok
+    in
+    let answer = W.Query.create ~request ~payload |> wire_ok in
+    let decoded = W.Query.of_json (W.Query.to_json answer) |> wire_ok in
+    assert (W.Query.Request.equal (W.Query.request decoded) request);
+    W.Query.payload decoded
+  in
+  let read purpose ~byte_offset ~after ~start ~max_items =
+    match query_navigation purpose ~byte_offset ~after ~start ~max_items with
+    | Navigation_result (Navigation_page { items; next_cursor }) ->
+      List.map items ~f:source_of_site, next_cursor
+    | _ -> failwith "expected navigation page"
+  in
+  let declaration, end_of_declaration =
+    read Declaration ~byte_offset:first ~after:None ~start:0 ~max_items:1
+  in
+  [%test_eq: (string * int) list] declaration [ "catalog.chatml", 4 ];
+  assert (Option.is_none end_of_declaration);
+  let qualifier = String.substr_index_exn entry ~pattern:"Catalog.identity(3)" in
+  (match
+     query_navigation Declaration ~byte_offset:qualifier ~after:None ~start:0 ~max_items:1
+   with
+   | Navigation_result Unlocated_binding -> ()
+   | _ -> failwith "a configured qualifier lacks a binding declaration");
+  let first_page, next =
+    read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:1
+  in
+  assert (List.length first_page = 1);
+  let next = Option.value_exn next in
+  let rest, end_of_references =
+    read
+      Binding_references
+      ~byte_offset:first
+      ~after:(Some next)
+      ~start:(P.Page.Cursor.to_string next |> Int.of_string)
+      ~max_items:2
+  in
+  assert (Option.is_none end_of_references);
+  let all, end_of_all =
+    read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:4
+  in
+  [%test_eq: (string * int) list] (first_page @ rest) all;
+  [%test_eq: (string * int) list]
+    (List.sort all ~compare:[%compare: string * int])
+    [ "consumer.chatml", String.substr_index_exn consumer ~pattern:"identity"
+    ; "entry.chatml", first
+    ; "entry.chatml", last
+    ];
+  assert (Option.is_none end_of_all);
+  let local, local_end =
+    read Binding_references ~byte_offset:shadow ~after:None ~start:0 ~max_items:16
+  in
+  [%test_eq: (string * int) list] local [ "entry.chatml", shadow ];
+  assert (Option.is_none local_end);
+  (match
+     query
+       snapshot
+       contract
+       source
+       ~byte_offset:first
+       ~kind:Definitions
+       ~max_items:1
+       ~limits:(limits ())
+   with
+   | Definitions_result (Available { items = []; truncated = false }) -> ()
+   | _ -> failwith "legacy definitions stopped describing the point");
+  print_endline "import, paged uses, shadowing and legacy point query";
+  [%expect {| import, paged uses, shadowing and legacy point query |}]
+;;
+
+let%expect_test "checked hover and completion name builtin JSON, with no binder collision"
+  =
+  let contract = H.contract () in
+  let entry =
+    {|open Review_policy;;
+let first = Review_policy.normalize(`String("review"));;
+let keep = Review_policy.preserve|}
+  in
+  let policy =
+    {|let normalize : json -> string = fun input -> Json.stringify(input);;
+type __builtin_json = [ `Stop | `Link(__builtin_json) ];;
+let preserve : __builtin_json -> __builtin_json = fun input -> input|}
+  in
+  let input =
+    H.input
+      contract
+      [ "entry.chatml", entry, [ "Review_policy", "policy.chatml" ]
+      ; "policy.chatml", policy, []
+      ]
+  in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let at name kind =
+    query
+      snapshot
+      contract
+      source
+      ~byte_offset:(String.substr_index_exn entry ~pattern:name + 1)
+      ~kind
+      ~max_items:24
+      ~limits:(limits ())
+  in
+  let text display =
+    [%test_eq: W.Query.Display.completeness]
+      (W.Query.Display.completeness display)
+      Complete;
+    W.Query.Display.text display
+  in
+  let hover name =
+    match at name W.Query.Type_at with
+    | W.Query.Type_result (Selected display) -> text display
+    | _ -> failwith ("missing checked type for " ^ name)
+  in
+  print_endline (hover "normalize");
+  (match at "normalize" (W.Query.Candidates Value) with
+   | W.Query.Candidates_result (Selected page) ->
+     let item =
+       List.find_exn page.items ~f:(fun item ->
+         String.equal (W.Query.Item.binding_name item) "normalize")
+     in
+     print_endline
+       (W.Query.Item.binding_selected_signature item |> Option.value_exn |> text)
+   | _ -> failwith "missing checked completion scope");
+  let recursive = hover "preserve" in
+  assert (String.is_substring recursive ~substring:"mu __builtin_json#");
+  assert (String.is_substring recursive ~substring:"`Link(");
+  [%expect
+    {|
+    fun(json) -> string
+    fun(json) -> string
+    |}]
+;;
+
+let%expect_test "checked type covers escaped and multiline Unicode string bytes" =
+  let contract = H.contract () in
+  let literal = "\"a\\n😀\r\nz\"" in
+  let prefix = "let value : json = `String(" in
+  let entry = prefix ^ literal ^ ");;\r\nlet after = 42" in
+  let input = H.input contract [ "entry.chatml", entry, [] ] in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let type_at byte_offset =
+    match
+      query
+        snapshot
+        contract
+        source
+        ~byte_offset
+        ~kind:W.Query.Type_at
+        ~max_items:16
+        ~limits:(limits ())
+    with
+    | W.Query.Type_result selection -> selection
+    | _ -> failwithf "unexpected type response at byte %d" byte_offset ()
+  in
+  let selected_type offset =
+    match type_at offset with
+    | Selected display -> W.Query.Display.text display
+    | _ -> failwithf "expected a unique type at byte %d" offset ()
+  in
+  let opening = String.length prefix in
+  let closing = opening + String.length literal - 1 in
+  for byte_offset = opening to closing do
+    [%test_eq: string] (selected_type byte_offset) "string"
+  done;
+  let contains_literal display = String.equal (W.Query.Display.text display) "string" in
+  (match type_at (closing + 1) with
+   | Missing _ -> ()
+   | Selected display -> assert (not (contains_literal display))
+   | Ambiguous page ->
+     assert (not page.truncated);
+     assert (not (List.exists page.items ~f:contains_literal)));
+  [%test_eq: string] (selected_type (String.substr_index_exn entry ~pattern:"42")) "int"
+;;
+
 let%expect_test "source-owned semantic payloads retain selected public view" =
   let contract = H.contract () in
   let entry = "open Catalog;; let result = identity(3)" in
@@ -360,6 +582,60 @@ let%test_unit
   (match project bad_request (site_projection [ source ]) ~checkpoint:ignore with
    | Error Q.Error.Evidence_mismatch -> ()
    | _ -> failwith "foreign selected environment admitted");
+  let source_ref = wire_source source in
+  let digest content = S.Digest.of_contents content ~checkpoint:ignore in
+  let target =
+    W.Target.script_stamp
+      ~document_source:source_ref
+      ~parser_root_fingerprint:(digest "root")
+      ~script_id:"script"
+      ~declaration_input_fingerprint:(digest "input")
+      ~declaration_input_byte_length:(S.byte_length source)
+      ~declaration_start_byte:0
+      ~declaration_end_byte:(S.byte_length source)
+      ~selected_script_source:source_ref
+    |> wire_ok
+  in
+  let unmapped_type ~input_fingerprint =
+    let capture =
+      W.Capture.create
+        ~context:(expected contract)
+        ~target:(Script_input target)
+        ~input_fingerprint
+        ~environment:
+          (Chatml_prepared_program.Environment.name (A.Identity.environment identity))
+        ~required_contract:(A.Identity.required_contract identity)
+        ~selected_contract:(A.Identity.selected_contract identity)
+      |> wire_ok
+    in
+    let request =
+      W.Query.Request.create
+        ~evidence:
+          (Certified
+             { capture
+             ; snapshot = W.Snapshot_id.create "test-snapshot" |> wire_ok
+             ; validated_graph = digest "validated"
+             })
+        ~source:source_ref
+        ~byte_offset:position
+        ~kind:Authored_type_at
+        ~max_items:1
+      |> wire_ok
+    in
+    Q.authored_type_at
+      snapshot
+      ~request
+      ~compiled_point:None
+      ~sites:(site_projection [ source ])
+      ~limits:(limits ())
+      ~checkpoint:ignore
+  in
+  (match unmapped_type ~input_fingerprint:(A.Identity.input_fingerprint identity) with
+   | Ok No_exact_authored_point -> ()
+   | _ -> failwith "verified unmapped authored point did not report absence");
+  (match unmapped_type ~input_fingerprint:(digest "other graph") with
+   | Error Q.Error.Evidence_mismatch -> ()
+   | _ -> failwith "unmapped authored point accepted mismatched checked evidence");
   let candidate_request =
     certified_request
       snapshot

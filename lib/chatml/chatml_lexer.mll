@@ -149,7 +149,14 @@ rule token_checked charge = parse
 
     (* String literal – supports basic OCaml-style escapes (\n, \t, \'"', \\)
        and can span multiple lines. *)
-| '"' { charge_lexeme charge lexbuf; STRING (string_lit charge (Buffer.create 32) lexbuf) }
+| '"' {
+    let opening = Lexing.lexeme_start_p lexbuf in
+    charge_lexeme charge lexbuf;
+    let contents = string_lit charge (Buffer.create 32) lexbuf in
+    (* The nested rules leave the token start at the closing quote. *)
+    lexbuf.lex_start_p <- opening;
+    STRING contents
+  }
 
     (* Polymorphic variant: starts with backtick, followed by letters, digits, underscores. *)
 | '`' ['A'-'Z''a'-'z''0'-'9' '_']+ as tickid {

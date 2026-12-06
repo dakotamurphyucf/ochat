@@ -39,6 +39,8 @@ let occurrence =
     ; "subscription_id", v
     ; "epoch", v
     ; "delivery_id", v
+    ; "checkpoint", v
+    ; "reason", v
     ]
 ;;
 

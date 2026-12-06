@@ -10,6 +10,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include "descriptor_birth.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -158,6 +161,31 @@ CAMLprim value ochat_local_source_observe_directory(value owner) {
   CAMLreturn(result);
 }
 
+/* Comparison across daemon processes requires evidence that distinguishes
+   inode reuse. Birth time is read from the exact borrowed descriptor. */
+CAMLprim value ochat_local_source_recovery_identity(value owner) {
+  CAMLparam1(owner);
+  CAMLlocal2(result, identity);
+  int fd = Descriptor(owner)->fd, length = 0;
+  char encoded[128];
+  struct stat metadata;
+  int64_t seconds = 0, nanoseconds = 0;
+  caml_enter_blocking_section();
+  if (fd >= 0 && fstat(fd, &metadata) == 0 && S_ISDIR(metadata.st_mode) &&
+      metadata.st_nlink > 0 &&
+      ochat_descriptor_birth(fd, &metadata, &seconds, &nanoseconds)) {
+    length = snprintf(encoded, sizeof(encoded), "%ju:%ju:%" PRId64 ":%" PRId64,
+                      (uintmax_t)metadata.st_dev, (uintmax_t)metadata.st_ino,
+                      seconds, nanoseconds);
+  }
+  caml_leave_blocking_section();
+  if (length <= 0 || (size_t)length >= sizeof(encoded)) CAMLreturn(Val_none);
+  identity = caml_alloc_initialized_string((size_t)length, encoded);
+  result = caml_alloc(1, 0);
+  Store_field(result, 0, identity);
+  CAMLreturn(result);
+}
+
 static value open_component(value owner, value parent, value name, int directory) {
   CAMLparam3(owner, parent, name); CAMLlocal2(success, failure);
   success = caml_alloc(1, 0); Store_field(success, 0, Val_unit);
@@ -226,13 +254,33 @@ CAMLprim value ochat_local_source_close_stream(value owner) {
   caml_leave_blocking_section();
   CAMLreturn(Val_unit);
 }
-CAMLprim value ochat_local_source_next_entry(value owner, value buffer) {
-  CAMLparam2(owner, buffer);
+enum entry_kind { ENTRY_UNKNOWN, ENTRY_FILE, ENTRY_DIRECTORY, ENTRY_UNSUPPORTED };
+
+static enum entry_kind directory_entry_kind(DIR *directory, const struct dirent *entry) {
+#if defined(DT_UNKNOWN) && defined(DT_REG) && defined(DT_DIR)
+  switch (entry->d_type) {
+  case DT_REG: return ENTRY_FILE;
+  case DT_DIR: return ENTRY_DIRECTORY;
+  case DT_UNKNOWN: break;
+  default: return ENTRY_UNSUPPORTED;
+  }
+#endif
+  struct stat metadata;
+  if (fstatat(dirfd(directory), entry->d_name, &metadata, AT_SYMLINK_NOFOLLOW))
+    return ENTRY_UNKNOWN;
+  if (S_ISREG(metadata.st_mode)) return ENTRY_FILE;
+  if (S_ISDIR(metadata.st_mode)) return ENTRY_DIRECTORY;
+  return ENTRY_UNSUPPORTED;
+}
+
+CAMLprim value ochat_local_source_next_entry(value owner, value buffer, value classify) {
+  CAMLparam3(owner, buffer, classify);
   DIR *directory = Stream(owner)->directory;
   char *output = Caml_ba_data_val(buffer);
   size_t capacity = Caml_ba_array_val(buffer)->dim[0];
+  int need_kind = Bool_val(classify);
   int result = -(LS_UNAVAILABLE + 1);
-  if (directory && capacity >= 1024) {
+  if (directory && capacity >= 1025) {
     caml_enter_blocking_section();
     struct dirent *entry;
     do {
@@ -243,7 +291,12 @@ CAMLprim value ochat_local_source_next_entry(value owner, value buffer) {
     else {
       size_t length = strnlen(entry->d_name, 1025);
       if (length == 0 || length > 1024) result = -(LS_KIND + 1);
-      else { memcpy(output, entry->d_name, length); result = (int)length; }
+      else {
+        memcpy(output, entry->d_name, length);
+        /* The byte just beyond the returned name carries the no-follow type. */
+        output[length] = need_kind ? directory_entry_kind(directory, entry) : ENTRY_UNKNOWN;
+        result = (int)length;
+      }
     }
     caml_leave_blocking_section();
   }

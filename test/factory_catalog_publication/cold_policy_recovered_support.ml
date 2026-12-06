@@ -417,7 +417,7 @@ type native_construction =
   ; prepared : B.Prepared_native.t
   }
 
-let with_native_construction t (native : Cold.native_request) f =
+let with_native_construction ?native_mono_clock t (native : Cold.native_request) f =
   t.phase := "644 admit native construction";
   native.authorize () |> protocol_ok;
   let expected = state t in
@@ -462,7 +462,14 @@ let with_native_construction t (native : Cold.native_request) f =
                ~check:check_preparation
                ~capture_tracking
            in
-           host)
+           let env =
+             Option.value_map native_mono_clock ~default:host.env ~f:(fun mono_clock ->
+               Goal_control_job_tests.with_clocks
+                 host.env
+                 ~clock:host.env#clock
+                 ~mono_clock)
+           in
+           { host with env })
          ~input:(fun () ->
            B.Native_input.create
              ~source:t.source

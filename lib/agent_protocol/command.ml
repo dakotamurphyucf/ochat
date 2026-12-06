@@ -11,6 +11,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t
@@ -29,6 +30,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])
@@ -36,10 +38,16 @@ type t =
   | Recovery_history of (Recovery_history_request.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of
+      (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -48,6 +56,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t
@@ -67,6 +76,8 @@ type t =
   | Session_cancel_operation of Session.Cancel_operation_request.t
   | Session_runs of Run_query.Request.t
   | Session_run of Run_query.Lookup_request.t
+  | Session_run_fresh_query of (Fresh_run.Query.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Start_request.t[@sexp.opaque])
   | Session_run_start of Run_start.t
   | Session_send_message of Session.Send_message_request.t
   | Session_pending_inputs of Pending_query.Request.t
@@ -82,6 +93,7 @@ type t =
   | Session_rebuild of Session.Rebuild_request.t
   | Session_upgrade_prompt of Session.Upgrade_prompt_request.t
   | Session_delete of Session.Delete_request.t
+  | Session_retained_delete of Session_lifecycle.Retained_delete.t
   | Session_restore of Session_lifecycle.Request.t
   | Session_resume of Session_lifecycle.Request.t
   | Permission_list of Permission.List_request.t
@@ -100,9 +112,17 @@ type t =
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
 
+let requests_bounded_history = function
+  | Session_attach { history_budget = Some _; _ }
+  | Session_attach_observed _
+  | Session_get { history = Some { position = Subscribed _; _ }; _ } -> true
+  | _ -> false
+;;
+
 let method_name = function
   | Protocol_initialize _ -> "protocol.initialize"
   | Command_receipt _ -> "command.receipt"
+  | Provider_observed request -> Provider_operator.Observed_request.method_name request
   | Provider_setup _ -> "provider.setup"
   | Provider_status _ -> "provider.status"
   | Provider_login_begin _ -> "provider.login.begin"
@@ -129,16 +149,23 @@ let method_name = function
   | Activity_list _ -> "activity.list"
   | Session_work _ -> "session.work"
   | Session_configuration_get _ -> "session.configuration_get"
+  | Session_configuration_options _ -> "session.configuration_options"
   | Instructions request -> Instruction_control.Request.method_name request
   | Recovery_enable _ -> Recovery_query.Enable.method_name
   | Recovery_windows _ -> Recovery_query.List_windows.method_name
   | Recovery_history _ -> Recovery_history_request.method_name
   | Recovery_range _ -> Recovery_text_range.method_name
   | Recovery_asset_read _ -> Recovery_asset_read.method_name
+  | Recovery_context_facts _ -> Recovery_context_facts.method_name
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
+  | Recovery_checkpoint_rollover _ ->
+    Recovery_rollover_control.Checkpoint_request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
+  | Recovery_note_shared_read _ -> Recovery_note_shared_read.method_name
   | Recovery_note_shares v -> Recovery_note_share_control.Request.method_name v
+  | Recovery_owned_notes v -> Recovery_note_read.Request.method_name v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Request.method_name v
   | Goal_query request -> Goal_query.Request.method_name request
   | Goal_control request -> Goal_control.Request.method_name request
   | Recurrence_query request -> Recurrence_query.Request.method_name request
@@ -148,6 +175,7 @@ let method_name = function
   | Session_inference_summary _ -> "session.inference_summary"
   | Session_inference_observations _ -> "session.inference_observations"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_detach _ -> "session.detach"
   | Session_renew_owner _ -> "session.renew_owner"
   | Session_start _ -> "session.start"
@@ -167,6 +195,8 @@ let method_name = function
   | Session_cancel_operation _ -> "session.cancel_operation"
   | Session_runs _ -> "session.runs"
   | Session_run _ -> "session.run"
+  | Session_run_fresh_query _ -> "session.run.fresh_query"
+  | Session_run_fresh_start _ -> "session.run.start_fresh"
   | Session_run_start _ -> "session.run.start"
   | Session_send_message _ -> "session.send_message"
   | Session_pending_inputs _ -> "session.pending_inputs"
@@ -182,6 +212,7 @@ let method_name = function
   | Session_rebuild _ -> "session.rebuild"
   | Session_upgrade_prompt _ -> "session.upgrade_prompt"
   | Session_delete _ -> "session.delete"
+  | Session_retained_delete _ -> Session_lifecycle.Retained_delete.method_name
   | Session_restore _ -> "session.restore"
   | Session_resume _ -> "session.resume"
   | Permission_list _ -> "permission.list"
@@ -203,6 +234,7 @@ let method_name = function
 let params = function
   | Protocol_initialize request -> Initialize.Request.to_json request
   | Command_receipt request -> Command_receipt.Request.to_json request
+  | Provider_observed request -> Provider_operator.Observed_request.to_json request
   | Provider_setup request -> Provider_operator.Setup_request.to_json request
   | Provider_status request -> Provider_operator.Status_request.to_json request
   | Provider_login_begin request -> Provider_operator.Login_request.to_json request
@@ -232,16 +264,24 @@ let params = function
   | Activity_list request -> Activity_query.to_json request
   | Session_work request -> Session_work.Query.to_json request
   | Session_configuration_get request -> Session_configuration.Get_request.to_json request
+  | Session_configuration_options request ->
+    Session_configuration_options.Request.to_json request
   | Instructions request -> Instruction_control.Request.params request
   | Recovery_enable v -> Recovery_query.Enable.to_json v
   | Recovery_windows v -> Recovery_query.List_windows.to_json v
   | Recovery_history v -> Recovery_history_request.to_json v
   | Recovery_range v -> Recovery_text_range.to_json v
   | Recovery_asset_read v -> Recovery_asset_read.to_json v
+  | Recovery_context_facts v -> Recovery_context_facts.to_json v
   | Recovery_status v -> Recovery_rollover_control.Inspect.to_json v
   | Recovery_rollover v -> Recovery_rollover_control.Request.to_json v
+  | Recovery_checkpoint_rollover v ->
+    Recovery_rollover_control.Checkpoint_request.to_json v
   | Recovery_followup v -> Recovery_followup.to_json v
+  | Recovery_note_shared_read v -> Recovery_note_shared_read.Request.to_json v
   | Recovery_note_shares v -> Recovery_note_share_control.Request.to_json v
+  | Recovery_owned_notes v -> Recovery_note_read.Request.to_json v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Request.to_json v
   | Goal_query request -> Goal_query.Request.params request
   | Goal_control request -> Goal_control.Request.params request
   | Recurrence_query request -> Recurrence_query.Request.params request
@@ -252,6 +292,7 @@ let params = function
   | Session_inference_summary request -> Inference_query.Summary_request.to_json request
   | Session_inference_observations request -> Inference_query.Request.to_json request
   | Session_attach request -> Session.Attach_request.to_json request
+  | Session_attach_observed request -> Session_lifecycle.Observed_attach.to_json request
   | Session_detach request -> Session.Detach_request.to_json request
   | Session_renew_owner request -> Session.Renew_owner_request.to_json request
   | Session_start request -> Session.Start_request.to_json request
@@ -271,6 +312,8 @@ let params = function
   | Session_cancel_operation request -> Session.Cancel_operation_request.to_json request
   | Session_runs request -> Run_query.Request.to_json request
   | Session_run request -> Run_query.Lookup_request.to_json request
+  | Session_run_fresh_query value -> Fresh_run.Query.to_json value
+  | Session_run_fresh_start value -> Fresh_run.Start_request.to_json value
   | Session_run_start request -> Run_start.to_json request
   | Session_send_message request -> Session.Send_message_request.to_json request
   | Session_pending_inputs request -> Pending_query.Request.to_json request
@@ -287,6 +330,7 @@ let params = function
   | Session_rebuild request -> Session.Rebuild_request.to_json request
   | Session_upgrade_prompt request -> Session.Upgrade_prompt_request.to_json request
   | Session_delete request -> Session.Delete_request.to_json request
+  | Session_retained_delete request -> Session_lifecycle.Retained_delete.to_json request
   | Session_restore request | Session_resume request ->
     Session_lifecycle.Request.to_json request
   | Permission_list request -> Permission.List_request.to_json request
@@ -322,22 +366,40 @@ let decode_server_info params =
 
 let map decode wrap params = Result.map (decode params) ~f:wrap
 
+let decode_provider method_ legacy params =
+  let open Result.Let_syntax in
+  let%bind fields = Json_codec.fields params in
+  match Json_codec.optional fields "observed" with
+  | None -> legacy params
+  | Some _ ->
+    map
+      (Provider_operator.Observed_request.of_json ~method_)
+      (fun request -> Provider_observed request)
+      params
+;;
+
 let decoders =
   [ "protocol.initialize", map Initialize.Request.of_json (fun x -> Protocol_initialize x)
   ; "command.receipt", map Command_receipt.Request.of_json (fun x -> Command_receipt x)
   ; ( "provider.setup"
     , map Provider_operator.Setup_request.of_json (fun x -> Provider_setup x) )
   ; ( "provider.status"
-    , map Provider_operator.Status_request.of_json (fun x -> Provider_status x) )
+    , decode_provider
+        "provider.status"
+        (map Provider_operator.Status_request.of_json (fun x -> Provider_status x)) )
   ; ( "provider.login.begin"
-    , map Provider_operator.Login_request.of_json (fun x -> Provider_login_begin x) )
+    , decode_provider
+        "provider.login.begin"
+        (map Provider_operator.Login_request.of_json (fun x -> Provider_login_begin x)) )
   ; ( "provider.login.challenge"
     , map Provider_operator.Challenge_request.of_json (fun x ->
         Provider_login_challenge x) )
   ; ( "provider.login.cancel"
     , map Provider_operator.Cancel_request.of_json (fun x -> Provider_login_cancel x) )
   ; ( "provider.logout"
-    , map Provider_operator.Logout_request.of_json (fun x -> Provider_logout x) )
+    , decode_provider
+        "provider.logout"
+        (map Provider_operator.Logout_request.of_json (fun x -> Provider_logout x)) )
   ; ( "provider.select"
     , map Provider_operator.Select_request.of_json (fun x -> Provider_select x) )
   ; ( "provider.configure_environment"
@@ -368,6 +430,9 @@ let decoders =
   ; ( "session.configuration_get"
     , map Session_configuration.Get_request.of_json (fun x -> Session_configuration_get x)
     )
+  ; ( "session.configuration_options"
+    , map Session_configuration_options.Request.of_json (fun x ->
+        Session_configuration_options x) )
   ; ( "session.configuration_update"
     , map Session_configuration.Update_request.of_json (fun x ->
         Session_configuration_update x) )
@@ -377,6 +442,8 @@ let decoders =
   ; ( "session.inference_observations"
     , map Inference_query.Request.of_json (fun x -> Session_inference_observations x) )
   ; "session.attach", map Session.Attach_request.of_json (fun x -> Session_attach x)
+  ; ( "session.attach_observed"
+    , map Session_lifecycle.Observed_attach.of_json (fun x -> Session_attach_observed x) )
   ; "session.detach", map Session.Detach_request.of_json (fun x -> Session_detach x)
   ; ( "session.renew_owner"
     , map Session.Renew_owner_request.of_json (fun x -> Session_renew_owner x) )
@@ -424,13 +491,23 @@ let decoders =
     , map Recovery_text_range.of_json (fun x -> Recovery_range x) )
   ; ( Recovery_asset_read.method_name
     , map Recovery_asset_read.of_json (fun x -> Recovery_asset_read x) )
+  ; ( Recovery_context_facts.method_name
+    , map Recovery_context_facts.of_json (fun x -> Recovery_context_facts x) )
   ; ( Recovery_rollover_control.Inspect.method_name
     , map Recovery_rollover_control.Inspect.of_json (fun x -> Recovery_status x) )
   ; ( Recovery_rollover_control.Request.method_name
     , map Recovery_rollover_control.Request.of_json (fun x -> Recovery_rollover x) )
-  ; Recovery_followup.method_name, map Recovery_followup.of_json (fun x -> Recovery_followup x)
+  ; ( Recovery_rollover_control.Checkpoint_request.method_name
+    , map Recovery_rollover_control.Checkpoint_request.of_json (fun x ->
+        Recovery_checkpoint_rollover x) )
+  ; ( Recovery_followup.method_name
+    , map Recovery_followup.of_json (fun x -> Recovery_followup x) )
   ; "session.runs", map Run_query.Request.of_json (fun x -> Session_runs x)
   ; "session.run", map Run_query.Lookup_request.of_json (fun x -> Session_run x)
+  ; ( "session.run.fresh_query"
+    , map Fresh_run.Query.of_json (fun v -> Session_run_fresh_query v) )
+  ; ( "session.run.start_fresh"
+    , map Fresh_run.Start_request.of_json (fun v -> Session_run_fresh_start v) )
   ; ( "session.pending_inputs"
     , map Pending_query.Request.of_json (fun x -> Session_pending_inputs x) )
   ; ( "session.pending_input"
@@ -456,6 +533,8 @@ let decoders =
   ; ( "session.upgrade_prompt"
     , map Session.Upgrade_prompt_request.of_json (fun x -> Session_upgrade_prompt x) )
   ; "session.delete", map Session.Delete_request.of_json (fun x -> Session_delete x)
+  ; ( Session_lifecycle.Retained_delete.method_name
+    , map Session_lifecycle.Retained_delete.of_json (fun x -> Session_retained_delete x) )
   ; "session.restore", map Session_lifecycle.Request.of_json (fun x -> Session_restore x)
   ; "session.resume", map Session_lifecycle.Request.of_json (fun x -> Session_resume x)
   ; "permission.list", map Permission.List_request.of_json (fun x -> Permission_list x)
@@ -493,11 +572,26 @@ let decoders =
     , fun params ->
         Recurrence_query.Request.of_method_and_params ~method_ ~params
         |> Result.map ~f:(fun request -> Recurrence_query request) ))
+  @ [ ( Recovery_note_shared_read.method_name
+      , fun request ->
+          Recovery_note_shared_read.Request.of_json request
+          |> Result.map ~f:(fun value -> Recovery_note_shared_read value) )
+    ]
   @ List.map Recovery_note_share_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun params ->
         Recovery_note_share_control.Request.of_method_and_params ~method_ params
         |> Result.map ~f:(fun request -> Recovery_note_shares request) ))
+  @ List.map Recovery_note_read.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun params ->
+        Recovery_note_read.Request.of_method_and_params ~method_ params
+        |> Result.map ~f:(fun request -> Recovery_owned_notes request) ))
+  @ List.map Recovery_note_delivery_control.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun params ->
+        Recovery_note_delivery_control.Request.of_method_and_params ~method_ params
+        |> Result.map ~f:(fun request -> Recovery_note_delivery request) ))
   @ List.map Recurrence_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun params ->

@@ -14,6 +14,8 @@ module Wire = Agent_protocol.Authoring_analysis
 module Limits : sig
   type t
 
+  val max_items : t -> int
+
   (** Positive ceilings, with member depth at most wire depth 6 and member
       edges at most the wire binding-tree node limit 2048. [max_items] is an
       aggregate count of emitted Symbol/Reference/Binding/Configured_module/
@@ -66,6 +68,15 @@ module Error : sig
   (** Finite code for a service boundary; never prints raw source/path text. *)
   val sexp_of_t : t -> Sexp.t
 end
+
+(** Projects the admitted module's checked public value signatures through the
+    same item, work, label and display limits used by ordinary queries. *)
+val configured_exports
+  :  Semantics.Configured_exports.t
+  -> request:Wire.Query.Request.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
 
 module Evidence : sig
   (** A Complete snapshot is certified only against the host's matching
@@ -157,6 +168,33 @@ end
 val project
   :  Evidence.t
   -> request:Wire.Query.Request.t
+  -> sites:Site_projection.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
+
+(** Uses the same type lookup and bounded rendering as [Type_at]. The host
+    admits the exact authored point and supplies its mapped compiled point.
+    A missing map never returns a compiler type from an approximate point. *)
+val authored_type_at
+  :  Semantics.Snapshot.t
+  -> request:Wire.Query.Request.t
+  -> compiled_point:(Wire.Source.t * int) option
+  -> sites:Site_projection.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
+
+(** Resolve a checked binding from the host-admitted point, then project its
+    declaration or a bounded page of actual references. For an authored
+    document, the host supplies an exact compiled point or None. The host
+    verifies the request-bound continuation before passing [start]. *)
+val navigate
+  :  Semantics.Snapshot.t
+  -> request:Wire.Query.Request.t
+  -> compiled_point:(Wire.Source.t * int) option
+  -> start:int
+  -> next_cursor:(int -> (Agent_protocol.Page.Cursor.t, Agent_protocol.Error.t) Result.t)
   -> sites:Site_projection.t
   -> limits:Limits.t
   -> checkpoint:(unit -> unit)

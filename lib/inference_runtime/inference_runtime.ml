@@ -36,8 +36,10 @@ module Submission_guard = struct
 
   let check_all t source_checks ~check_transport =
     let final_checks =
-      List.map t.checks ~f:(fun (guard : Protected_delivery.Materialized.scoped_submission) ->
-        guard.refresh ())
+      List.map
+        t.checks
+        ~f:(fun (guard : Protected_delivery.Materialized.scoped_submission) ->
+          guard.refresh ())
     in
     let check_current () =
       if not (source_checks ()) then raise (Protected_delivery.Rejected Unavailable);
@@ -68,7 +70,8 @@ module Submission_guard = struct
   ;;
 
   let leases t =
-    List.concat_map t.checks ~f:(fun guard -> guard.Protected_delivery.Materialized.leases)
+    List.concat_map t.checks ~f:(fun guard ->
+      guard.Protected_delivery.Materialized.leases)
   ;;
 
   let check t =
@@ -359,6 +362,7 @@ module Adapter = struct
     ; supports_protected : bool
     ; limits : Limits.t
     ; bind : Request.Target.t -> (unit, Preparation_error.t) Result.t
+    ; model_independent_history : bool
     ; preflight_history :
         target:Request.Target.t
         -> History_entry.t list
@@ -372,8 +376,25 @@ module Adapter = struct
           option
     }
 
+  let same_history_binding ~source ~target =
+    let module Target = Request.Target in
+    String.equal (Target.adapter source) (Target.adapter target)
+    && String.equal (Target.profile source) (Target.profile target)
+    && Option.equal
+         String.equal
+         (Target.profile_revision source)
+         (Target.profile_revision target)
+    && Option.equal String.equal (Target.account source) (Target.account target)
+    && String.equal (Target.endpoint source) (Target.endpoint target)
+    && Request.Presence.equal
+         Request.Auth_binding.equal
+         (Target.auth_binding source)
+         (Target.auth_binding target)
+  ;;
+
   let create
         ?(supports_request_guidance = false)
+        ?(model_independent_history = false)
         ?prepare_with_policy
         ?prepare_protected
         ?open_session
@@ -414,6 +435,7 @@ module Adapter = struct
           ; supports_protected
           ; limits
           ; bind
+          ; model_independent_history
           ; preflight_history
           ; prepare
           ; prepare_protected
@@ -748,6 +770,12 @@ module Context = struct
     ; prepare : Adapter.prepare
     ; prepare_protected : prepare_protected
     }
+
+  let retains_open_history t ~source =
+    Adapter.same_history_binding ~source ~target:t.target
+    && (t.adapter.model_independent_history
+        || String.equal (Request.Target.model source) (Request.Target.model t.target))
+  ;;
 
   let preflight_history t history =
     let open Result.Let_syntax in

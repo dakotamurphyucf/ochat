@@ -22,11 +22,26 @@ val create : Connection.t -> (t, Agent_protocol.Error.t) result
     reject that client and require a new [create]. This is not authorization. *)
 val capabilities : t -> P.Capabilities.t
 
+(** Whether the exact live initialization selected this optional feature.
+    Requests still check installation, current context and host authority. *)
+val feature_selected : t -> string -> bool
+
+(** True only for the physical connection and current initialization that
+    created this client. A cross-feature handoff still needs its own read. *)
+val is_on_connection : t -> Connection.t -> bool
+
 (** False for an unknown, closed, refreshed or superseded context. A UI checks
     this before applying a previously returned result after another edit. *)
 val is_current_context : t -> P.Context.Expected.t -> bool
 
 val roots : t -> (P.Source_read.Roots_result.t, Agent_protocol.Error.t) result
+
+(** Corroborate the exact fresh [root]. [None] means the host cannot prove
+    continuity for this authenticated actor and directory. *)
+val root_recovery_binding
+  :  t
+  -> root:Agent_protocol.Id.Authoring_root.t
+  -> (Chatml_source.Digest.t option, Agent_protocol.Error.t) result
 
 val list_host_members
   :  t
@@ -91,6 +106,13 @@ val analyze_prefix
   -> P.Analysis.Prefix.Request.t
   -> (P.Analysis.Prefix.t, Agent_protocol.Error.t) result
 
+(** [Check_configured_exports] requires selected [Features.configured_exports]
+    and the complete source and cursor proved by a current provisional reply.
+    [Navigate] additionally requires selected [Features.binding_navigation]
+    and a current certified snapshot. Continue a references page with its
+    opaque cursor and the same source, point, context, purpose and page size.
+    [Authored_type_at] requires selected [Features.authored_type_at] and the
+    current certified selected script. *)
 val query_semantics
   :  t
   -> P.Analysis.Query.Request.t

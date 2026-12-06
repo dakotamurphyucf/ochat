@@ -4,6 +4,18 @@
 
 module Features : sig
   val control : string
+
+  (** Negotiates a receipt-unavailable marker on the original command error. *)
+  val acknowledgement : string
+end
+
+module Acknowledgement : sig
+  (** An original response could not be verified or disclosed. No receipt
+      fields or renewed authority are conveyed. Preserve the original intent
+      independently of the error's denial code and retryability. *)
+  val unavailable : Error.t -> Error.t
+
+  val is_unavailable : Error.t -> bool
 end
 
 module Source_basis : sig

@@ -172,6 +172,7 @@ module Snapshot : sig
       | Invalid_location
       | Nonzero_point_range
       | Query_work_limit
+      | Invalid_reference_start
     [@@deriving sexp_of]
   end
 
@@ -253,6 +254,34 @@ module Snapshot : sig
     -> limits:Query_limits.t
     -> checkpoint:(unit -> unit)
     -> (Symbol.t page fact, Error.t) Result.t
+
+  module Binding_at : sig
+    type t =
+      | Resolved of Symbol.t
+      | Absent
+      | Ambiguous
+      | Unlocated
+      | Unchecked
+  end
+
+  (** Resolve actual checked selections. Distinct, equally specific bindings
+      remain ambiguous. *)
+  val binding_at
+    :  t
+    -> Point.t
+    -> limits:Query_limits.t
+    -> checkpoint:(unit -> unit)
+    -> (Binding_at.t, Error.t) Result.t
+
+  (** List unique recorded uses of one snapshot-affine binding in capture-source
+      and byte order. [start] is a site index for that same immutable snapshot. *)
+  val binding_references
+    :  t
+    -> Symbol_id.t
+    -> start:int
+    -> limits:Query_limits.t
+    -> checkpoint:(unit -> unit)
+    -> (Captured.Location.t page, Error.t) Result.t
 
   val type_at
     :  t
@@ -389,6 +418,46 @@ module Provisional : sig
   val snapshot : t -> Snapshot.t
 end
 
+module Configured_exports : sig
+  val max_members : int
+
+  (** Checked public value members of one configured root, separate from the
+      checked prefix snapshot. No source edit, initializer, or runtime authority
+      is derived. Each name and signature root comes from the real restricted
+      public module after checking the selected admitted implementation,
+      companion, and needed dependencies. *)
+  type t =
+    | Members of
+        { members : (string * Frozen.Id.t) list
+        ; types : Frozen.t
+        ; truncated : bool
+        }
+    | Unavailable
+    | Shadowed
+    | Unchecked
+
+  type error =
+    | Evidence_mismatch
+    | Resource_limit
+
+  (** Require the exact full Prepared capture and selected implementation of the
+      prefix. Prove a direct qualifier at the actual caret, using the recorded
+      end-of-prefix scope and the production lexer on the source tail. Scope
+      uncertainty is Unavailable. Bounds cover one bounded module traversal,
+      scope proof and projection; input/wall admission remains with the joined
+      compiler worker. *)
+  val check
+    :  Provisional.t
+    -> Prepared.t
+    -> full_source:Captured.t
+    -> cursor_byte:int
+    -> max_items:int
+    -> contract:Contract.t
+    -> max_dependency_depth:int
+    -> checkpoint:(unit -> unit)
+    -> (t, error) Result.t
+end
+
 module Prefix : sig
   type unavailable =
     | No_complete_statement
@@ -404,8 +473,11 @@ module Prefix : sig
 end
 
 (** One bounded authoring-only pass over the original admitted inventory, then
-    at most one exact parser-witnessed prefix revision and graph check. Only
-    implementation [program_stmts] can yield provisional facts. Incomplete
+    one exact parser-witnessed prefix revision and graph check. If configured
+    member completion is enabled, a rejected member fragment at the actual
+    caret can use the immediately preceding parser-witnessed boundary within
+    the same work budget. A direct initial expression in the selected entry
+    can use its checked empty unit under those same limits. Only implementation [program_stmts] can yield provisional facts. Incomplete
     companion interfaces and metadata sources return Unavailable; whole-file
     [analyze] remains authoritative for diagnostics and completed interfaces.
     The same selected static contract, configured checker, companion checks,
@@ -413,7 +485,8 @@ end
     No executable checked/linked artifact or mutable inference data escapes.
     One work ledger covers detection, revision, check and publication. *)
 val analyze_prefix
-  :  Prepared.t
+  :  ?configured_member_prefix:bool
+  -> Prepared.t
   -> source:Captured.Id.t
   -> cursor_byte:int
   -> contract:Contract.t

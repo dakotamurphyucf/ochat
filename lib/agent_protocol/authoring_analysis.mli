@@ -168,8 +168,8 @@ module Diagnostic : sig
 
   type t
 
-  (** Actual Chatml_diagnostic has a message, optional owned site and related
-      sites, not a severity or machine code. A missing site is distinct from a
+  (** A diagnostic carries a message, optional owned site and related sites.
+      A missing site is distinct from a
       zero-width site; no legacy unowned span becomes a source claim. *)
   val create
     :  message:string
@@ -180,6 +180,20 @@ module Diagnostic : sig
   val message : t -> string
   val site : t -> Site.t option
   val related : t -> Related.t list
+
+  module Repair : sig
+    type t
+
+    val range : t -> Byte_range.t
+    val replacement : t -> string
+  end
+
+  (** Adds a bounded member spelling to the exact primary site. The repair
+      addresses the authored projection when supplied. Missing, empty,
+      approximate and unresolved external sites cannot carry an edit. *)
+  val with_member_repair : t -> replacement:string -> (t, Error.t) result
+
+  val repair : t -> Repair.t option
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -473,13 +487,30 @@ module Query : sig
     | Type_parameter
   [@@deriving compare, equal, sexp_of]
 
+  type navigation_purpose =
+    | Declaration
+    | Binding_references
+  [@@deriving compare, equal, sexp_of]
+
+  type navigation_coordinates =
+    | Compiled_source
+    | Authored_document
+  [@@deriving compare, equal, sexp_of]
+
   type kind =
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
+    | Check_configured_exports
     | Syntax_at
+    | Navigate of
+        { purpose : navigation_purpose
+        ; coordinates : navigation_coordinates
+        ; after : Page.Cursor.t option
+        }
   [@@deriving compare, equal, sexp_of]
 
   module Request : sig
@@ -498,6 +529,7 @@ module Query : sig
     val byte_offset : t -> int
     val kind : t -> kind
     val max_items : t -> int
+    val navigation_scope : t -> Jsonaf.t option
     val equal : t -> t -> bool
     val sexp_of_t : t -> Core.Sexp.t
     val to_json : t -> Jsonaf.t
@@ -670,13 +702,40 @@ module Query : sig
     val configured_module_of_json : Jsonaf.t -> (configured_module, Error.t) result
   end
 
+  (** Sites report the checked declaration or checked references in the admitted
+      closure. The cursor continues the same certified query and grants no rights. *)
+  type navigation =
+    | Navigation_page of Site.t Page.t
+    | No_binding
+    | Ambiguous_binding
+    | Unlocated_binding
+    | Unchecked_source
+    | No_exact_document_point
+
+  type configured_member =
+    { name : string
+    ; signature : Display.t
+    }
+
+  (** Names are complete ChatML members of at most 256 ASCII bytes. Uppercase
+      names can identify public nested modules. Variant tags appear in a
+      member's signature rather than as standalone members. *)
+  type configured_exports =
+    | Checked_members of configured_member page
+    | Qualifier_unavailable
+    | Qualifier_shadowed
+    | Configured_module_unchecked
+
   type payload =
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
     | Type_result of Display.t selected
+    | No_exact_authored_point
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found
+    | Navigation_result of navigation
+    | Configured_exports_result of configured_exports
 
   type t
 

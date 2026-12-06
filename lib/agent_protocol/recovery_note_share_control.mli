@@ -9,6 +9,8 @@ module Path : sig
 
   val of_string : string -> (t, Protocol_error.t) result
   val to_string : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Selection : sig
@@ -16,14 +18,17 @@ module Selection : sig
     { id : int64
     ; revision : int64
     }
+  [@@deriving equal]
 
   val create : id:int64 -> revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 (** The opaque route accepted by the selected recipient tool. The route
     carries no grant authority. Disclose it only to the intended recipient. *)
 module Reference : sig
-  type t [@@deriving equal]
+  type t [@@deriving compare, equal]
 
   val create
     :  Session_ref.t
@@ -50,6 +55,12 @@ module Source : sig
     -> attachment_id:Id.Attachment.t
     -> expected_generation:int
     -> (t, Protocol_error.t) result
+
+  val names : string list
+  val fields : t -> (string * Jsonaf.t) list
+  val of_fields : Json_codec.fields -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Basis : sig
@@ -62,6 +73,9 @@ module Basis : sig
     :  share_revision:int64
     -> catalog_revision:int64
     -> (t, Protocol_error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Request : sig
@@ -106,6 +120,8 @@ module Receipt : sig
     }
 
   val create : Reference.t -> share_revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Response : sig

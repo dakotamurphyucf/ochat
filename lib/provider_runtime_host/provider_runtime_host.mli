@@ -27,6 +27,7 @@ val create
   -> environment_sources:Provider_operator.Environment_source.t list
   -> oauth:Provider_oauth_registry.t
   -> oauth_lease:Bridge.OAuth.t option
+  -> login_modes:(Provider_operator.Profile_admin.Template.t -> DTO.Login_mode.t list)
   -> start_login:
        (sw:Eio.Switch.t
         -> template:Provider_operator.Profile_admin.Template.t

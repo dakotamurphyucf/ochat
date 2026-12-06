@@ -79,7 +79,30 @@ let stage_selection t action ~goal_finish =
     Ok receipt)
 ;;
 
-let stage t action = stage_selection t action ~goal_finish:None
+let stage t (action : P.Run_action.t) =
+  match action with
+  | Wait wake when Option.is_some (P.Run_wake.operator_input wake) ->
+    Error "operator input checkpoint must come from its owning callback"
+  | Continue | Wait _ | Finish _ -> stage_selection t action ~goal_finish:None
+;;
+
+let stage_operator_input t reason =
+  let open Result.Let_syntax in
+  let checkpoint =
+    let open Result.Let_syntax in
+    let%bind checkpoint =
+      P.Run_wake.Operator_input.create
+        ~checkpoint:(Run_scope.execution_id t.scope)
+        ~reason
+    in
+    P.Run_wake.create
+      ~run_id:(Run_scope.run_id t.scope)
+      ~source:(Run_scope.source t.scope)
+      ~occurrence:(Operator_input checkpoint)
+  in
+  let%bind wake = Result.map_error checkpoint ~f:(fun error -> error.P.Error.message) in
+  stage_selection t (Wait wake) ~goal_finish:None
+;;
 
 let stage_goal_finish t intent =
   stage_selection t (P.Goal_achievement.Intent.action intent) ~goal_finish:(Some intent)
@@ -160,7 +183,11 @@ let verify t selected =
 
 let transaction t : Chat_response.Run_operations.transaction =
   { handlers =
-      { stage = stage t; stage_goal_finish = stage_goal_finish t; rollback = rollback t }
+      { stage = stage t
+      ; stage_operator_input = stage_operator_input t
+      ; stage_goal_finish = stage_goal_finish t
+      ; rollback = rollback t
+      }
   ; prepare = prepare t
   }
 ;;
@@ -174,6 +201,13 @@ let compose_requests t ~action ~(requests : P.Invocation.follow_up) =
     (match requests.end_session with
      | Some _ -> Error "run continue cannot also end the session"
      | None -> Ok { requests with request_turn = true })
+  | Some (Wait wake) when Option.is_some (P.Run_wake.operator_input wake) ->
+    if
+      requests.request_turn
+      || requests.request_compaction
+      || Option.is_some requests.end_session
+    then Error "operator input checkpoint cannot schedule or end the session"
+    else Ok requests
   | Some (Wait _ | Finish _) ->
     if requests.request_turn
     then Error "run wait or finish cannot also request a turn"

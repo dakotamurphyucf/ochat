@@ -199,14 +199,14 @@ let%test_unit "single-turn startup requires exact completed prospective evidence
       in
       delta
     in
-    let prepare work_delta =
+    let prepare ?action work_delta =
       A.Run_transition.prepare
         state
         ~scope
         ~executing
         ~work_delta
         ~owned_work:[]
-        ~action:None
+        ~action
         ~now:timestamp
     in
     assert (Result.is_error (prepare (Batch [])));
@@ -241,13 +241,13 @@ let%test_unit "single-turn startup requires exact completed prospective evidence
       ]
       ~f:(fun requests ->
         assert (Result.is_error (prepare (projected (completed requests)))));
-    let completed = completed requests in
-    assert (Option.is_none completed.requests);
-    let prepared = prepare (projected completed) |> protocol_ok in
+    let inert = completed requests in
+    assert (Option.is_none inert.requests);
+    let prepared = prepare (projected inert) |> protocol_ok in
     let settled =
       A.Session_delta.apply
         state
-        (Batch [ projected completed; A.Run_transition.delta prepared ])
+        (Batch [ projected inert; A.Run_transition.delta prepared ])
       |> protocol_ok
     in
     let index = Option.value_exn settled.run_state in
@@ -258,7 +258,57 @@ let%test_unit "single-turn startup requires exact completed prospective evidence
     [%test_eq: int]
       (List.count (A.Run_state.receipts index) ~f:(fun receipt ->
          P.Run_receipt.Kind.equal receipt.kind Terminal))
-      1)
+      1;
+    let continuation = projected (completed { requests with request_turn = true }) in
+    let prepared = prepare ~action:Continue continuation |> protocol_ok in
+    let continued =
+      A.Session_delta.apply
+        state
+        (Batch [ continuation; A.Run_transition.delta prepared ])
+      |> protocol_ok
+    in
+    let index = Option.value_exn continued.run_state in
+    let run = A.Run_transition.run prepared in
+    let guarded run ~execution_id =
+      A.Run_transition.pending_authored_startup_run index ~run ~execution_id
+    in
+    let exact = executing.context.id in
+    let foreign = P.Id.Moderator_execution.of_string "mex_foreign_start" |> protocol_ok in
+    assert (Option.exists (guarded run ~execution_id:exact) ~f:(P.Run.equal run));
+    assert (Option.is_none (guarded run ~execution_id:foreign));
+    let work =
+      P.Run_work.create
+        ~key:(Operation (P.Id.Operation.create ()))
+        ~generation:run.source.generation
+      |> protocol_ok
+    in
+    let with_proof outcome =
+      let terminal =
+        P.Run_work.Terminal.create ~work ~outcome ~revision:run.revision |> protocol_ok
+      in
+      P.Run.create
+        ~id:run.id
+        ~session:run.session
+        ~principal_id:run.principal_id
+        ~source:run.source
+        ~mode:run.mode
+        ~lifecycle:run.lifecycle
+        ~revision:run.revision
+        ~owned_work:[ work ]
+        ~relinquished_work:run.relinquished_work
+        ~terminal_work:[ terminal ]
+        ~created_at:run.created_at
+        ~updated_at:run.updated_at
+      |> protocol_ok
+    in
+    let succeeded = with_proof Succeeded in
+    assert (
+      Option.exists (guarded succeeded ~execution_id:exact) ~f:(P.Run.equal succeeded));
+    let unsuccessful : P.Run_work.Terminal.outcome list =
+      [ Failed; Cancelled; Limited; Interrupted; Unconfirmed ]
+    in
+    List.iter unsuccessful ~f:(fun outcome ->
+      assert (Option.is_none (guarded (with_proof outcome) ~execution_id:exact))))
 ;;
 
 let%expect_test "actual startup admission retries without initialization or mutation" =
@@ -2046,8 +2096,8 @@ let%expect_test "actual exact job and timer wakes consume once under current aut
                      ; creator
                      ; subscription
                      }
-                 | Subscription_delivery _ ->
-                   failwith "fixture unexpectedly used subscription"
+                 | Subscription_delivery _ | Operator_input _ ->
+                   failwith "fixture unexpectedly used a different wait"
                in
                P.Run_wake.create ~run_id:run.id ~source:run.source ~occurrence
                |> protocol_ok
@@ -2746,7 +2796,7 @@ let%expect_test "actual retry retains failed attempt and wakes its callback once
          | Waiting wake ->
            (match wake.occurrence with
             | Job_completion { attempt; _ } -> Int.equal attempt 1
-            | Delivered_timer _ | Subscription_delivery _ -> false)
+            | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
          | Admitted | Active | Terminal _ -> false
        in
        let failed_first =

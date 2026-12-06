@@ -710,6 +710,19 @@ OCH-286's [incremental root driver](../../lib/chatml_graph/chatml_dependency_ses
 
 The instance pins its imported module graph and selected environment. Selecting a changed graph, environment or import revision requires a new Create with a fresh capture; imports cannot silently swap implementations under existing closures. Reset rebuilds lexical/runtime state from the same original selection. Reset cancels and joins the active submission, drops REPL-owned compiler/runtime roots, increments epoch and revision, and preserves old bounded receipts/traces with their prior epoch. It does not reverse effects outside the REPL. Close releases roots and rejects future submissions. Idle and maximum lifetime are host-selected bounds, independent of connection and conversation lifetimes. An authorized client can reconnect after its prior transport connection closes; the host checks current principal access and returns the current epoch/revision before new submissions. No editor connection lease is required for reattachment. A host restart expires the live REPL rather than reconstructing it by executing old inputs.
 
+A client asking the user to close a specific observed epoch should negotiate
+`developer.repl.close_observed_epoch` with `developer.repl` and use
+`developer.repl.close_observed_epoch_and_wait` with the observed instance,
+epoch and action key. Close and Reset share one lifecycle reservation. If a
+Reset has already replaced that epoch, the guarded request returns
+`Lease_stale` with the typed epoch-changed reason before cancelling work or
+retiring runtime roots. Generic lease expiry leaves a prior Close outcome
+unconfirmed. Repeating the exact action key and guard replays the recorded
+outcome. Reusing the key with another epoch or with the existing instance-wide
+`developer.repl.close_and_wait` conflicts. After a lost response, the
+[typed client](../../lib/agent_client/developer_repl_connection.mli) retains
+the guard and key for an explicit retry on a verified compatible connection.
+
 The core emits bounded frozen display/result DTOs for types and values, diagnostics, output/progress events and terminal dispositions through bounded cursor reads or subscriptions. No raw runtime value, reference cell or closure crosses the service boundary. It has no Notty, terminal or desktop types. A standalone M5 client uses Eio and Notty for multiline input, type/value rendering, events, cancellation, reset, close and reconnect. Future desktop and embedded chat-TUI REPL panels can consume the same service and choose their own rendering; they are not shipped by this service. The separate `chatml-repl` frontend is installed today.
 
 ### 3.1 Shared terminal rendering

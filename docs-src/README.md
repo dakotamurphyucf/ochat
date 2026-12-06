@@ -14,6 +14,10 @@ No daemon is required for a first conversation. The
 [learning paths](tutorials/README.md) build from instructions and file tools to
 specialists, shell capabilities and programmable workflows.
 
+If you have a provisioned Apple Silicon build, [start with OChat
+Desktop](guide/desktop.md). Use [Agent Studio](guide/desktop-studio.md) to inspect
+ChatMD scripts, test a saved or published revision and use the ChatML REPL.
+
 Read [how Ochat's pieces fit together](concepts/how-ochat-works.md) for the
 relationship between a ChatMD definition, the model, tools, scripts and sessions.
 
@@ -31,6 +35,7 @@ purpose, the available patterns, and where to find exact contracts and examples.
 | [Subagents and agent teams](guide/subagents.md) | One-off, persistent and dynamically generated specialists, shared lifecycle tools, and follow-up conversations. |
 | [Shell access](shell/README.md) | Custom command capabilities and guardrails, reusable runtimes, ChatML hooks and reviewer agents. |
 | [Agent server](agent-server/README.md) | Sessions, workspaces, daemon connections, Unix/stdio/HTTP, and operations. |
+| [OChat Desktop](guide/desktop.md) | Start and return to conversations on a Mac or a named runtime, and inspect Goals, Runs and Schedules. |
 | [TUI guide](guide/chat_tui.md) | Interactive editing, tool inspection, approvals, and terminal controls. |
 | [Search and indexing](guide/search-and-indexing.md) | Preparing code and documentation for retrieval. |
 | [Commands and executables](bin/README.md) | TUI, completion, hosting, search, refinement, and helper command references. |

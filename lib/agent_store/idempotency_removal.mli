@@ -18,11 +18,12 @@ module Evidence : sig
   val valid_result
     :  session_id:Agent_protocol.Id.Session.t
     -> generation:int
-    -> Agent_protocol.Method_result.Delete.t
+    -> Agent_protocol.Method_result.t
     -> bool
 
-  val of_delete_json
-    :  session_id:Agent_protocol.Id.Session.t
+  val of_json
+    :  method_name:string
+    -> session_id:Agent_protocol.Id.Session.t
     -> generation:int
     -> Jsonaf.t
     -> (t, Store_error.t) result

@@ -174,18 +174,24 @@ let%test_unit "real root grants and narrowing caps remain authoritative around y
            ~root:raw
            ~directory:None
            ~checkpoint:ignore));
+    let neighbor = skill "zulu" in
+    let file_cap = String.length neighbor in
+    save left "demo/SKILL.md" (skill "demo" ^ "extra guidance");
+    save left "zulu/SKILL.md" neighbor;
     let narrowed =
       C.Limits.create
-        ~max_files:1
-        ~max_file_bytes:16
-        ~max_total_bytes:16
+        ~max_files:2
+        ~max_file_bytes:file_cap
+        ~max_total_bytes:(file_cap * 2)
         ~max_work_steps:100_000
       |> Or_error.ok_exn
     in
-    let issues =
-      discover_skills ~limits:narrowed root actor |> io_ok |> I.Discovery.issues
-    in
-    [%test_eq: int] (List.length issues) 1;
+    let discovered = discover_skills ~limits:narrowed root actor |> io_ok in
+    [%test_eq: string list] [ "zulu/SKILL.md" ] (candidate_names discovered);
+    [%test_eq: string list]
+      [ "demo/SKILL.md" ]
+      (List.map (I.Discovery.issues discovered) ~f:(fun issue ->
+         Source.Portable_path.to_string (I.Issue.member issue)));
     let checkpoint () = admitted := false in
     (match discover_skills ~checkpoint root actor with
      | Error (Source Unauthorized) -> ()
@@ -195,7 +201,7 @@ let%test_unit "real root grants and narrowing caps remain authoritative around y
     admitted := true;
     [%test_eq: string list]
       (discover_skills root actor |> io_ok |> candidate_names)
-      [ "demo/SKILL.md" ])
+      [ "demo/SKILL.md"; "zulu/SKILL.md" ])
 ;;
 
 let%test_unit "symlink members and governing parent escapes never become instructions" =

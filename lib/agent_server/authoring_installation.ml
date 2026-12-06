@@ -9,6 +9,9 @@ type t =
   { policy : Host_policy.t
   ; source_host : Project_source_host.t
   ; service : Service.t
+  ; root_recovery :
+      (Eio.Fs.dir_ty Eio.Path.t * Agent_store.Session_store.Authoring_root_recovery.t)
+        option
   ; semantic : Service.Semantic.t option
   ; assistance : Service.Assistance.t option
   ; source : Authoring_source_host.t option
@@ -201,9 +204,19 @@ let create ~env ~sw ~clock ~project_sources ~store ~policy ~initialize_limits ~c
         |> Result.map ~f:Option.some
         |> Result.map_error ~f:Service.Error.to_protocol
     in
+    let root_recovery =
+      Option.bind partial.source ~f:(fun _ ->
+        if policy.core
+        then
+          Agent_store.Session_store.Authoring_root_recovery.create store ~sw
+          |> Result.ok
+          |> Option.map ~f:(fun issuer -> Eio.Stdenv.fs env, issuer)
+        else None)
+    in
     { policy
     ; source_host = project_sources
     ; service
+    ; root_recovery
     ; semantic
     ; assistance
     ; source = partial.source
@@ -229,8 +242,19 @@ let create ~env ~sw ~clock ~project_sources ~store ~policy ~initialize_limits ~c
 let available_features (t : t) =
   List.concat
     [ (if t.policy.core then [ P.Authoring.Features.core ] else [])
+    ; (if Option.is_some t.root_recovery
+       then [ P.Authoring.Features.root_recovery ]
+       else [])
     ; (if Option.is_some t.upload then [ P.Authoring.Features.bundle ] else [])
-    ; (if Option.is_some t.semantic then [ P.Authoring.Features.semantic ] else [])
+    ; (if Option.is_some t.semantic
+       then
+         [ P.Authoring.Features.semantic
+         ; P.Authoring.Features.diagnostic_repairs
+         ; P.Authoring.Features.binding_navigation
+         ; P.Authoring.Features.authored_type_at
+         ; P.Authoring.Features.configured_exports
+         ]
+       else [])
     ; (match t.policy.assistance with
        | None -> []
        | Some assistance ->
@@ -287,9 +311,11 @@ let installed_method_groups (t : t) =
         ]
         @ if Option.is_some t.source then [ Roots; Host_list; Host_read ] else []
       else [] )
+  ; ( P.Authoring.Features.root_recovery
+    , if Option.is_some t.root_recovery then [ Root_recovery ] else [] )
   ; ( P.Authoring.Features.bundle
     , if Option.is_some t.upload
-      then [ Bundle_begin; Bundle_chunk; Bundle_commit; Bundle_status ]
+      then [ Bundle_begin; Bundle_read_begin; Bundle_chunk; Bundle_commit; Bundle_status ]
       else [] )
   ; ( P.Authoring.Features.semantic
     , if Option.is_some t.semantic then [ Analyze; Prefix; Query ] else [] )
@@ -346,6 +372,12 @@ let handle (t : t) ~actor ~connection request =
       | W.Request.Capabilities ->
         Service.handle_capabilities t.service ~actor ~connection ~make:(capabilities t)
         |> Result.map_error ~f:Service.Error.to_protocol
+      | Root_recovery request ->
+        (match t.root_recovery with
+         | None -> Error (uninstalled ())
+         | Some (fs, issuer) ->
+           Service.handle_root_recovery t.service ~fs ~issuer ~actor ~connection request
+           |> Result.map_error ~f:Service.Error.to_protocol)
       | Roots
       | Host_list _
       | Host_read _
@@ -362,7 +394,11 @@ let handle (t : t) ~actor ~connection request =
           Service.handle_core t.service ~actor ~connection request
           |> Result.map_error ~f:Service.Error.to_protocol
         else Error (uninstalled ())
-      | Bundle_begin _ | Bundle_chunk _ | Bundle_commit _ | Bundle_status _ ->
+      | Bundle_begin _
+      | Bundle_read_begin _
+      | Bundle_chunk _
+      | Bundle_commit _
+      | Bundle_status _ ->
         if Option.is_some t.upload
         then
           Service.handle_bundle

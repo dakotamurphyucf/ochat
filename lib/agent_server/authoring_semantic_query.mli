@@ -3,8 +3,9 @@ module P = Agent_protocol
 module Owner = Authoring_context_service_core
 
 (** PRIVATE read-only Query sibling over the one current Core ledger, checked
-    caches and immutable provisional index. It does not parse, compile,
-    recapture an import, own a second graph or publish a replacement row. *)
+    caches and immutable provisional index. Only Check_configured_exports
+    invokes the bounded static compiler worker for one selected module.
+    Queries never recapture imports or publish a replacement row. *)
 
 module Limits : sig
   type t
@@ -56,6 +57,8 @@ val prepare
   -> project_build_limits:Chatml_project_build.Limits.t
   -> max_document_body_bytes:int
   -> limits:Limits.t
+  -> navigation_pages:Pagination.t
+  -> env:Eio_unix.Stdenv.base
   -> P.Authoring.Analysis.Query.Request.t
   -> checkpoint:(unit -> unit)
   -> (prepared, Owner.Error.t) result

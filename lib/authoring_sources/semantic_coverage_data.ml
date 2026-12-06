@@ -299,6 +299,14 @@ let features =
       ; "test/chatml_semantics/domain_tests.ml"
       ; "test/chatml_semantics/provisional_tests.ml"
       ] )
+  ; ( "scope.checked_binding_navigation"
+    , "A certified source selection identifies one checked binding and its distinct \
+       recorded use sites"
+    , [ "lib/chatml_semantics/chatml_semantic_query.ml"
+      ; "lib/chatml_semantics/chatml_semantic_snapshot.ml"
+      ]
+    , "chatml.inference"
+    , [ "test/chatml_semantics/authoring_query_tests.ml" ] )
   ; ( "types.module_interfaces"
     , "Transparent interfaces check fixed-arity universal schemes and shared weak types"
     , [ "lib/chatml/chatml_module_signature.ml"
@@ -432,7 +440,7 @@ let implementation_sources =
   ; ( "lib/chatml/chatml_semantic_host.ml"
     , "2ff634267cb8c7bbe9031a25fb20dfaeba337bfe72cc5e53b393bbd2118df886" )
   ; ( "lib/chatml_linked/chatml_checked_graph.ml"
-    , "e3a8171b848a8ace56662056d5a6b7bda034b45a5269e938b568a425f265ba56" )
+    , "5370631e320c7cf1c91aeb6f6dcef8abe0151aa18ade864da34a59c7b04386aa" )
   ; ( "lib/chatml/chatml_builtin_callback.ml"
     , "dcab6dc6fb6995c46f2064706cac671abf1996bca5085cd467bf530f2b4c8e5b" )
   ; ( "lib/chatml/chatml_builtin_composition.ml"
@@ -444,11 +452,11 @@ let implementation_sources =
   ; ( "lib/chatml_graph/chatml_dependency_graph.ml"
     , "f664b34d95bba086188bc0a93337cfa39a304d4bef5fc4695e22c92b965bcff2" )
   ; ( "lib/chatml_graph/chatml_dependency_session.ml"
-    , "60faab8598e232e90c83ab555cda480d5b348dac441cb04fe9f5cafa5d85f1d4" )
+    , "81af9f9ce8b37163e412c7ec8041f2876fdc7583717840e9833afd48268b139c" )
   ; ( "lib/chatml/chatml_value_scope.ml"
     , "d62656a93ae67c8341b26e877594590d8ad1b947fb07708503afcdad373fbfb0" )
   ; ( "lib/chatml/chatml_configured_resolution.ml"
-    , "105f42d8f9d3127c6df78cfc317b6c148dc47b104175c462049aa10e728344a5" )
+    , "5dde94f02945316006ea87aa2830c9a7a63ca2dcf4e67fa8dc0bae1361d86401" )
   ; ( "lib/chatml/chatml_configured_check.ml"
     , "e78a396dcf886c484f5e2c490edda0b112d49a48938500632e39b19dd6dd1af0" )
   ; ( "lib/chatml/chatml_repl_type_roots.ml"
@@ -504,19 +512,19 @@ let implementation_sources =
   ; ( "lib/chatml/chatml_lang.ml"
     , "f8d63210438cadd286834a77bb62eaa371cc4f94aea08751aa84a87bc49333f0" )
   ; ( "lib/chatml/chatml_lexer.mll"
-    , "0b666167c99bbbb55c5e01fb6b03ae5f0d0d74005fb13107ba1cdb5735ef1b1c" )
+    , "f1e1a29c3bfd40569a5bb7fe457d20b4ac99ac52c4758797b6c53075ddb26071" )
   ; ( "lib/chatml/chatml_parser.mly"
     , "d55a90c703f9da2124e4f9252186f83e0c977c41c93a347c88ce7c7ce04254f6" )
   ; ( "lib/chatml/chatml_resolver.ml"
     , "ef2332fcd329f6cd92080e06fae7ba1736811f30e994120c8cc580df6b94ecd0" )
   ; ( "lib/chatml/chatml_typechecker.ml"
-    , "f7311bd631fc77c2111cb775d56f1836cc03146b1ec439285c98fcb762557e53" )
+    , "11e2fcfd8fb385800d77355d6e7ad22dfb02f34c6b555ec99c108d60efb3537d" )
   ; ( "lib/chatml/chatml_type_scheme.ml"
     , "fbfe49403016d3367736f369881a50491bf38f0f574106be753ef5be3f506961" )
   ; ( "lib/chatml/chatml_value_codec.ml"
     , "34d04d5b6b6a3e15a4cbdf75cf1a380c3eeb593045620893ba11c05b15d02eb7" )
   ; ( "lib/chatml/chatml_parse.ml"
-    , "7aa781bf17feaa851c580ca80273b9386395d633410158792353db5a4a51126c" )
+    , "c94ec3c4b74421437f037782b8da726f068ac5a58dcf10e8bdd93282ac43b18a" )
   ; ( "lib/chatml/chatml_owned_source.ml"
     , "84b3a946d19d92a4530ec9a13f2ec0fe72adaad9790ec167f085372ddf26feeb" )
   ; ( "lib/chatml/chatml_checkpoint.ml"
@@ -526,7 +534,7 @@ let implementation_sources =
   ; ( "lib/chatml_sources/chatml_source.ml"
     , "297cde79bf19705c922a53690aa6ed529aa65f9eb63068807853ce5b62a1e7b9" )
   ; ( "lib/chatml_sources/chatml_diagnostic.ml"
-    , "cd4f59d52868eff58a8eaabd2cc8222d8c65f677066b3d8ab16c7b5c7a81fde5" )
+    , "2a3448f8adfc4f6be83160ffd3309d40e02802dcc14a5cf6b0ef00026efbdaee" )
   ; ( "lib/chatml/chatml_syntax_sites.ml"
     , "ca69a2173c640a554a29beeb06c5caa1a3224dfa853140bb4ce0d77b6b4d4541" )
   ; ( "lib/chatml/chatml_syntax_name.ml"
@@ -546,11 +554,11 @@ let implementation_sources =
   ; ( "lib/chatml_semantics/chatml_semantic_publication.ml"
     , "195777ec3f4f5b476fec049fe24774362db638277bda7202c1fdadbdbfc32d09" )
   ; ( "lib/chatml_semantics/chatml_semantic_query.ml"
-    , "2a8b718f84bee6caf8ba9b0f8268eda73fab087ec16a5e70fa5b99b9ea0e78f0" )
+    , "44ebf60c715c00aca6316518a20c0c327adea9c44ed86d3ff9c56e5fec85f4db" )
   ; ( "lib/chatml_semantics/chatml_semantic_snapshot.ml"
-    , "343fef2b5374fc4fe059a22831abb3db65f7bc2937e166d67db80a172265e4a7" )
+    , "929d2e7c785778fbac8d0f3be6d2fd7a2b6e9dcb28cf3e3e20b12bc0da54255e" )
   ; ( "lib/chatml_semantics/chatml_semantics.ml"
-    , "72fa76851ebc603db4fcb269c06f52520e46cc876f24f3e28bab35e8b97a74c4" )
+    , "8c430dfad5f8e390c9d4771b46e0cd0d024afb926188782d9de2cb561594624b" )
   ]
 ;;
 

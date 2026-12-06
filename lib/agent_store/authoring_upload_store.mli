@@ -34,10 +34,10 @@ module Published_pin : sig
       capture. It is bound to the Store instance, principal, upload, bundle,
       original deadline and durable publication; it grants no read itself. *)
 
-  (** Checked conservative charge for retaining this opaque pin, including its
-      variable-size receipt. Traverses typed receipt fields with early cap
-      checks; it neither serializes/copies the receipt nor grants publication
-      or read authority. [None] means it cannot fit [max_bytes]. *)
+  (** Checked conservative charge for retaining the typed identifiers and
+      publication marker digests. The receipt digest binds the whole verified
+      receipt without retaining its tree. [None] means the pin cannot fit
+      [max_bytes]. *)
   val retained_charge : t -> max_bytes:int -> int option
 end
 
@@ -227,6 +227,17 @@ val open_or_create
       conflicts. A lost begin reply is recoverable after process restart while
       its bounded idempotency record is retained. *)
 val begin_upload
+  :  t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> request:Bundle.Begin.request
+  -> now:(unit -> Agent_protocol.Timestamp.t)
+  -> checkpoint:(unit -> unit)
+  -> (Bundle.Begin.response, Error.t) Result.t
+
+(** Read an existing unexpired Begin receipt using the exact original request.
+    A missing record cannot allocate an upload or admit any write. The original
+    manifest and optional parent are compared under the existing private index. *)
+val read_begin
   :  t
   -> principal:Agent_protocol.Id.Principal.t
   -> request:Bundle.Begin.request

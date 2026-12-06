@@ -6,18 +6,7 @@ module C = Developer_codec
 
 let ( let* ) result f = Result.bind result ~f
 let get = Base.get
-
-let valid_identifier name =
-  let start = function
-    | 'a' .. 'z' | 'A' .. 'Z' | '_' -> true
-    | _ -> false
-  in
-  let continue c = start c || Char.is_digit c in
-  String.length name > 0
-  && String.length name <= 128
-  && start name.[0]
-  && String.for_all name ~f:continue
-;;
+let valid_identifier name = Chatml_identifier.has_identifier_spelling name ~max_bytes:128
 
 module Request = struct
   type t =

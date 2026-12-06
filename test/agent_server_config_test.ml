@@ -28,8 +28,10 @@ let with_fixture ?(tokens = [ "test-token" ]) f =
         let record token =
           let digest = Digestif.SHA256.(digest_string token |> to_hex) in
           sprintf
-            "((token_sha256 %s) (principal_id %s) (scopes (diagnostics.read)) (attributes ()) (expires_at none))"
-            digest (Agent_protocol.Id.Principal.to_string principal)
+            "((token_sha256 %s) (principal_id %s) (scopes (diagnostics.read)) \
+             (attributes ()) (expires_at none))"
+            digest
+            (Agent_protocol.Id.Principal.to_string principal)
         in
         Eio.Path.save
           ~create:(`Exclusive 0o600)
@@ -449,17 +451,22 @@ let%expect_test "connection attachment reservations enforce the negotiated limit
         ~publish_notification:ignore
         ~max_attachments:1
     in
-    let first =
-      Agent_server.Connection_context.reserve_attachment context |> Result.is_ok
+    let reserve () =
+      Agent_server.Connection_context.reserve_attachment
+        context
+        ~subscription:Unsubscribed
     in
-    let second =
-      Agent_server.Connection_context.reserve_attachment context |> Result.is_ok
-    in
-    Agent_server.Connection_context.release_attachment_reservation context;
-    let after_release =
-      Agent_server.Connection_context.reserve_attachment context |> Result.is_ok
-    in
-    Agent_server.Connection_context.release_attachment_reservation context;
+    let first = reserve () in
+    let second = Result.is_ok (reserve ()) in
+    Agent_server.Connection_context.release_attachment_reservation
+      context
+      (Result.ok first |> Option.value_exn);
+    let after_release = reserve () in
+    Agent_server.Connection_context.release_attachment_reservation
+      context
+      (Result.ok after_release |> Option.value_exn);
+    let first = Result.is_ok first in
+    let after_release = Result.is_ok after_release in
     print_s [%sexp { first : bool; second : bool; after_release : bool }]);
   [%expect {| ((first true) (second false) (after_release true)) |}]
 ;;

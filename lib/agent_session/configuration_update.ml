@@ -16,6 +16,7 @@ type t =
   ; canonical : P.History.entry list
   ; deferred : Pending_input_document.t list
   ; history : History_entry.t list
+  ; may_append : bool
   }
 
 module Validated = struct
@@ -58,11 +59,9 @@ let create ~owner ~policy ~request ~(state : Session_state.t) =
   let%bind current = Configuration_transition.target state in
   let canonical = state.conversation.canonical_history in
   let deferred = state.conversation.deferred_user_entries in
-  let%map history =
-    History_codec.all_of_protocol
-      (canonical @ List.map deferred ~f:Pending_input_document.entry)
-  in
-  { owner; policy; request; current; canonical; deferred; history }
+  let%map history = Configuration_policy.history state in
+  let may_append = Configuration_policy.may_append_history state in
+  { owner; policy; request; current; canonical; deferred; history; may_append }
 ;;
 
 let validate t =
@@ -77,7 +76,12 @@ let validate t =
     Configuration_transition.apply t.current ~patch:t.request.patch ~profile_target
   in
   let%map context =
-    Configuration_policy.validate t.policy ~current:t.current ~proposed ~history:t.history
+    Configuration_policy.validate
+      t.policy
+      ~current:t.current
+      ~proposed
+      ~history:t.history
+      ~may_append:t.may_append
   in
   ({ basis = t; proposed; context } : Validated.t)
 ;;
@@ -107,6 +111,12 @@ let recheck t ~owner ~policy ~(state : Session_state.t) =
               state.conversation.deferred_user_entries)
     then conflict ()
     else Ok ()
+  in
+  let%bind () =
+    Configuration_policy.require_open_history
+      t.context
+      ~current
+      ~may_append:(Configuration_policy.may_append_history state)
   in
   Inference_runtime.Context.preflight_history t.context basis.history
   |> Result.map_error ~f:(fun _ ->

@@ -80,27 +80,34 @@ let download
   loop Int64.zero Digestif.SHA256.empty
 ;;
 
-let write_temporary temporary download =
-  Eio.Switch.run (fun sw ->
-    let output = Eio.Path.open_out ~sw ~create:(`Exclusive 0o600) temporary in
-    let open Or_error.Let_syntax in
-    let%bind () =
-      download (output :> Eio.Flow.sink_ty Eio.Resource.t)
-      |> Result.map_error ~f:(fun error ->
-        Error.of_string error.Agent_protocol.Error.message)
-    in
-    Eio.File.sync output;
-    Ok ())
-;;
-
-let install_checked ~parent ~temporary ~path ~download ~installed =
+let install ~path ~download ~create_parent ~publish =
   try
     let open Or_error.Let_syntax in
-    Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 parent;
-    let%bind () = write_temporary temporary download in
-    Eio.Path.rename temporary path;
-    installed := true;
-    Ok ()
+    let parent, _ = Eio.Path.split path |> Option.value_exn in
+    if create_parent then Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 parent;
+    let nonce = Agent_protocol.Id.Transaction.(create () |> to_string) in
+    let temporary = Eio.Path.(parent / (".ochat-part-" ^ nonce)) in
+    let owned = ref false in
+    Exn.protect
+      ~finally:(fun () ->
+        if !owned
+        then
+          Eio.Cancel.protect (fun () ->
+            ignore (Option.try_with (fun () -> Eio.Path.unlink temporary) : unit option)))
+      ~f:(fun () ->
+        let%bind () =
+          Eio.Switch.run (fun sw ->
+            let output = Eio.Path.open_out ~sw ~create:(`Exclusive 0o600) temporary in
+            owned := true;
+            let%map () =
+              download (output :> Eio.Flow.sink_ty Eio.Resource.t)
+              |> Result.map_error ~f:(fun error ->
+                Error.of_string error.Agent_protocol.Error.message)
+            in
+            Eio.File.sync output)
+        in
+        let%map () = publish ~temporary ~path in
+        owned := false)
   with
   | Eio.Cancel.Cancelled _ as exn ->
     let backtrace = Stdlib.Printexc.get_raw_backtrace () in
@@ -109,15 +116,11 @@ let install_checked ~parent ~temporary ~path ~download ~installed =
 ;;
 
 let install_atomic ~path ~download =
-  let parent, name = Eio.Path.split path |> Option.value_exn in
-  let nonce = Agent_protocol.Id.Transaction.(create () |> to_string) in
-  let temporary = Eio.Path.(parent / (name ^ ".ochat-part-" ^ nonce)) in
-  let installed = ref false in
-  Exn.protect
-    ~f:(fun () -> install_checked ~parent ~temporary ~path ~download ~installed)
-    ~finally:(fun () ->
-      if not !installed
-      then
-        Eio.Cancel.protect (fun () ->
-          ignore (Option.try_with (fun () -> Eio.Path.unlink temporary) : unit option)))
+  install ~path ~download ~create_parent:true ~publish:(fun ~temporary ~path ->
+    Eio.Path.rename temporary path;
+    Ok ())
+;;
+
+let install_atomic_guarded ~path ~download ~publish =
+  install ~path ~download ~create_parent:false ~publish
 ;;

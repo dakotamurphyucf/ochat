@@ -416,6 +416,7 @@ let with_fixture
                   ~environment_sources:[]
                   ~oauth
                   ~oauth_lease:None
+                  ~login_modes:(fun _ -> [])
                   ~start_login:(fun ~sw:_ ~template:_ ~mode:_ ->
                     incr login_calls;
                     failwith "unexpected OAuth login")
@@ -3035,6 +3036,7 @@ let%expect_test
             ~oauth
             ~owner_records:records
             ~command_intents:intents
+            ~login_modes:(fun _ -> [])
             ~start_login:(fun ~sw:_ ~template:_ ~mode:_ ->
               failwith "close activated login")
             ~authorize:(fun _ ~operation:_ ~profile:_ -> false)

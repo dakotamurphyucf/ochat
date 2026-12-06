@@ -10,6 +10,9 @@ let%expect_test "standalone handlers retain owned native calls and canonical out
     [ `Success
     ; `Unselected
     ; `Parent_denied
+    ; `Outer_wait
+    ; `Outer_revoked
+    ; `Nested_wait
     ; `Child_denied
     ; `Child_revoked
     ; `Invalid_output
@@ -139,6 +142,21 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
           let definition = Managed.definition managed in
           Agent_session.Operation_worker.create ~run:(fun ~sw:_ ~input caps ->
             let actor = Eio.Promise.await actor_ready in
+            let clock = Eio_mock.Clock.Mono.make () in
+            let timed_env =
+              object
+                method mono_clock = clock
+              end
+            in
+            let advance_past_local_deadline () =
+              Eio_mock.Clock.Mono.set_time clock (Mtime.of_uint64_ns 20_000_000L)
+            in
+            let revoke_native_tools () =
+              registry
+              := C.select !registry ~names:[]
+                 |> Result.map_error ~f:(fun e -> e.C.message)
+                 |> Result.ok_or_failwith
+            in
             let script_tools =
               Agent_session.Script_tool_calls.create
                 ~registry:(fun () -> !registry)
@@ -154,18 +172,19 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
                   match mode with
                   | `Child_denied -> Error (handoff_error "private denial")
                   | `Child_revoked ->
-                    registry
-                    := C.select !registry ~names:[]
-                       |> Result.map_error ~f:(fun e -> e.C.message)
-                       |> Result.ok_or_failwith;
+                    revoke_native_tools ();
                     Ok ()
+                  | `Nested_wait ->
+                    let pending, _ = Eio.Promise.create () in
+                    advance_past_local_deadline ();
+                    Eio.Promise.await pending
                   | _ -> Ok ())
                 ~prepare_output:(fun _ -> Ok (`String "disclosed"))
                 ~defer_observation:(fun _ -> failwith "no moderator was installed")
             in
             let dispatch =
               Agent_session.Standalone_tool_dispatch.create
-                ~env
+                ~env:timed_env
                 ~definition
                 ~input
                 ~capabilities:caps
@@ -173,7 +192,10 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
                 ~now:Agent_protocol.Timestamp.now
                 ~is_halted:(fun () -> (A.state actor |> protocol_ok).halted)
                 ~execution_limits:(fun _ ->
-                  { Chatml_execution.default_limits with fuel = 1000 })
+                  { Chatml_execution.default_limits with
+                    fuel = 1000
+                  ; wall_seconds = 0.01
+                  })
                 ~admit:(fun _ ->
                   match mode with
                   | `Parent_denied -> Error "private admission diagnostic"
@@ -249,7 +271,16 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
               |> Result.ok_or_failwith;
               assert (dispatch.commit_call request);
               let result =
-                dispatch.run request ~authorize:(fun () -> ()) |> Option.value_exn
+                dispatch.run request ~authorize:(fun () ->
+                  match mode with
+                  | `Outer_wait | `Outer_revoked ->
+                    advance_past_local_deadline ();
+                    Eio.Fiber.yield ();
+                    (match mode with
+                     | `Outer_revoked -> revoke_native_tools ()
+                     | _ -> ())
+                  | _ -> ())
+                |> Option.value_exn
               in
               let id =
                 History_entry.Id_source.allocate caps.id_source |> Result.ok_or_failwith
@@ -323,6 +354,9 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
                { mode : [ `Success
                         | `Unselected
                         | `Parent_denied
+                        | `Outer_wait
+                        | `Outer_revoked
+                        | `Nested_wait
                         | `Child_denied
                         | `Child_revoked
                         | `Invalid_output
@@ -351,6 +385,15 @@ entrypoint="run" input_schema="input.json" output_schema="output.json">|}
      (native_approvals 0) (pre_calls 0) (children 0))
     ((mode Parent_denied) (outcomes (invocation.permission_denied))
      (native_calls 0) (native_approvals 0) (pre_calls 0) (children 0))
+    +mock time is now 0.02
+    ((mode Outer_wait) (outcomes (1:disclosed)) (native_calls 1)
+     (native_approvals 1) (pre_calls 1) (children 1))
+    +mock time is now 0.02
+    ((mode Outer_revoked) (outcomes (invocation.permission_denied))
+     (native_calls 0) (native_approvals 0) (pre_calls 0) (children 0))
+    +mock time is now 0.02
+    ((mode Nested_wait) (outcomes (chatml.execution_timeout)) (native_calls 0)
+     (native_approvals 1) (pre_calls 1) (children 1))
     ((mode Child_denied) (outcomes (invocation.permission_denied))
      (native_calls 0) (native_approvals 1) (pre_calls 1) (children 1))
     ((mode Child_revoked) (outcomes (invocation.stale_binding)) (native_calls 0)

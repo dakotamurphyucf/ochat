@@ -56,36 +56,39 @@ let all_scope_values =
 let all_scope_names = List.map all_scope_values ~f:Agent_protocol.Scope.to_string
 let all_scopes = Agent_protocol.Scope.Set.of_list all_scope_values
 
-let token_record token principal scopes =
+let token_record token principal scopes ~expires_at =
   let digest = Digestif.SHA256.digest_string token |> Digestif.SHA256.to_hex in
   sprintf
-    "((token_sha256 %s) (principal_id %s) (scopes (%s)) (attributes ()) (expires_at \
-     none))"
+    "((token_sha256 %s) (principal_id %s) (scopes (%s)) (attributes ()) (expires_at %s))"
     digest
     (Agent_protocol.Id.Principal.to_string principal)
     (String.concat ~sep:" " scopes)
+    (Option.value_map expires_at ~default:"none" ~f:Agent_protocol.Timestamp.to_string)
 ;;
 
-let write_tokens_with_public_scopes t public_scopes =
+let configure_public_credential t ~principal:public ~scopes ~expires_at =
   let admin = Agent_protocol.Id.Principal.create () in
-  let public = Agent_protocol.Id.Principal.create () in
+  let public_scopes = List.map scopes ~f:Agent_protocol.Scope.to_string in
   t.public_principal <- Some public;
   let contents =
     sprintf
       "(%s %s)"
-      (token_record t.admin_token admin all_scope_names)
-      (token_record t.public_token public public_scopes)
+      (token_record t.admin_token admin all_scope_names ~expires_at:None)
+      (token_record t.public_token public public_scopes ~expires_at)
   in
   Eio.Path.save ~create:(`Or_truncate 0o600) (path t t.token_path) contents
 ;;
 
-let write_tokens t = write_tokens_with_public_scopes t []
-
 let grant_public_scopes t scopes =
-  write_tokens_with_public_scopes t (List.map scopes ~f:Agent_protocol.Scope.to_string)
+  configure_public_credential
+    t
+    ~principal:(Agent_protocol.Id.Principal.create ())
+    ~scopes
+    ~expires_at:None
 ;;
 
-let grant_public_all_scopes t = write_tokens_with_public_scopes t all_scope_names
+let write_tokens t = grant_public_scopes t []
+let grant_public_all_scopes t = grant_public_scopes t all_scope_values
 
 let configuration t ?data_dir ?unix_socket ?http_port () =
   let data_dir = Option.value data_dir ~default:t.data_dir |> atom in

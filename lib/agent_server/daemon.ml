@@ -510,7 +510,7 @@ let durability config =
   | Unsafe_buffered -> Buffered
 ;;
 
-let open_store ~sw ~env config ~process_start_identity =
+let open_store ~sw ~env config ~process_start_identity ~existing_only =
   let root = config.Config.Server.data_dir in
   let schema = Eio.Path.(Eio.Stdenv.fs env / root / "schema.sexp") in
   let lock_nonce =
@@ -525,6 +525,9 @@ let open_store ~sw ~env config ~process_start_identity =
       ~process_start_identity
       ~lock_nonce
     |> Result.map ~f:(fun store -> store, Prompt_catalog_host.Store_origin.Existing)
+  | `Not_found when existing_only ->
+    Error
+      (Agent_store.Store_error.Corrupt "The retained reader requires an existing store")
   | `Not_found ->
     let root_path = Eio.Path.(Eio.Stdenv.fs env / root) in
     let admissible =
@@ -555,7 +558,7 @@ let project_error error =
   Agent_store.Store_error.Corrupt (Prompt_catalog_host.Error.message error)
 ;;
 
-let install_initial_catalog host prepared =
+let install_initial_catalog host prepared ~required_catalog_prompts =
   let installed = ref false in
   let cleanup () =
     Eio.Cancel.protect (fun () ->
@@ -567,14 +570,23 @@ let install_initial_catalog host prepared =
   in
   match
     let open Result.Let_syntax in
-    let%bind () = Prompt_catalog_host.publish prepared in
+    let%bind () =
+      Prompt_catalog_host.Prepared.require_ready prepared required_catalog_prompts
+    in
+    let%bind () =
+      Prompt_catalog_host.publish prepared
+      |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
+    in
     let%bind () =
       Eio.Cancel.protect (fun () ->
         match Prompt_catalog_host.commit prepared with
         | Ok () ->
           installed := true;
           Ok ()
-        | Error error -> Error (Prompt_catalog_host.Error.Publication error))
+        | Error error ->
+          Error
+            (protocol_of_store
+               (project_error (Prompt_catalog_host.Error.Publication error))))
     in
     Ok host
   with
@@ -594,6 +606,8 @@ let build_catalog
       ~content_limits
       ~root_invocation
       ~origin
+      ~required_catalog_prompts
+      ~publish_catalog
       store
       config
       reviewer_resolver
@@ -606,6 +620,7 @@ let build_catalog
       ?reviewer_resolver
       ?policy_evaluator_resolver
       config
+    |> Result.map_error ~f:protocol_of_store
   in
   let%bind sources =
     Project_source_host.open_owned
@@ -619,7 +634,7 @@ let build_catalog
       ~checkpoint:Eio.Fiber.check
       ()
     |> Result.map_error ~f:(fun error ->
-      project_error (Prompt_catalog_host.Error.Sources error))
+      protocol_of_store (project_error (Prompt_catalog_host.Error.Sources error)))
   in
   let%bind host =
     Prompt_catalog_host.create
@@ -627,25 +642,27 @@ let build_catalog
       ~env
       ~store
       ~origin
+      ~existing_only:(not publish_catalog)
       ~sources
       ~content_limits
       ~checkpoint:Eio.Fiber.check
-    |> Result.map_error ~f:project_error
+    |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
   in
-  let%bind prepared =
-    Prompt_catalog_host.prepare
-      host
-      ~retain_document_originals:built.retain_document_originals
-      ~mode:Build
-      ~created_at:(timestamp env)
-      ~checkpoint:Eio.Fiber.check
-      built.prompts
-    |> Result.map_error ~f:project_error
-  in
-  let%map host =
-    install_initial_catalog host prepared |> Result.map_error ~f:project_error
-  in
-  built, host, sources
+  if not publish_catalog
+  then Ok (built, host, sources)
+  else (
+    let%bind prepared =
+      Prompt_catalog_host.prepare
+        host
+        ~retain_document_originals:built.retain_document_originals
+        ~mode:Build
+        ~created_at:(timestamp env)
+        ~checkpoint:Eio.Fiber.check
+        built.prompts
+      |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
+    in
+    let%map host = install_initial_catalog host prepared ~required_catalog_prompts in
+    built, host, sources)
 ;;
 
 let implementation options =
@@ -1160,6 +1177,7 @@ let compose
       ~project_catalog
       ~project_sources
       ~local_recovery_host
+      ~embedded_history_session
       store
       built
       prompts
@@ -1496,7 +1514,7 @@ let compose
          : (int, Agent_store.Store_error.t) result));
   if execute
   then
-    Session_registry.install_recovery_loader
+    Session_registry.install_guarded_recovery_loader
       registry
       (Session_factory.recover_registered_session factory);
   let%bind () =
@@ -2060,9 +2078,10 @@ let compose
       ~workspace_retained:(Session_factory.workspace_retained factory)
       ~prepare_administration:(Session_factory.prepare_administration factory)
       ~provider_operator
+      ~configuration_choices:config.server.configuration_choices
       ~dependency_administration:(Some dependency_administration)
   in
-  let admit command =
+  let default_admit command =
     if execution_enabled
     then Ok ()
     else (
@@ -2095,8 +2114,10 @@ let compose
       | Session_run _
       | Recurrence_query _
       | Recovery_windows _
+      | Recovery_context_facts _
       | Recovery_status _
       | Recovery_history _
+      | Recovery_owned_notes _
       | Recovery_range _
       | Recovery_asset_read _
       | Goal_query _
@@ -2108,6 +2129,7 @@ let compose
       | Command_receipt _
       | Provider_setup _
       | Provider_status _
+      | Provider_observed _
       | Provider_login_begin _
       | Provider_login_challenge _
       | Provider_login_cancel _
@@ -2119,9 +2141,11 @@ let compose
       | Session_seed _
       | Session_get _
       | Session_configuration_get _
+      | Session_configuration_options _
       | Instructions _
       | Session_configuration_update _
       | Session_attach _
+      | Session_attach_observed _
       | Session_detach _
       | Session_renew_owner _
       | Session_start _
@@ -2130,10 +2154,15 @@ let compose
       | Session_stop _
       | Session_cancel_operation _
       | Session_run_start _
+      | Session_run_fresh_query _
+      | Session_run_fresh_start _
       | Recurrence_control _
       | Recovery_enable _
+      | Recovery_note_shared_read _
+      | Recovery_note_delivery _
       | Recovery_note_shares _
       | Recovery_rollover _
+      | Recovery_checkpoint_rollover _
       | Recovery_followup _
       | Goal_control _
       | Session_send_message _
@@ -2148,6 +2177,7 @@ let compose
       | Session_rebuild _
       | Session_upgrade_prompt _
       | Session_delete _
+      | Session_retained_delete _
       | Session_restore _
       | Session_resume _
       | Blob_read _
@@ -2172,6 +2202,25 @@ let compose
                 operations"
              ~retryable:false
              ()))
+  in
+  let admit command =
+    match embedded_history_session with
+    | None -> default_admit command
+    | Some session_id ->
+      (match command with
+       | Agent_protocol.Command.Protocol_initialize _ -> Ok ()
+       | Session_get
+           { session_id = requested
+           ; history = Some { position = Tail n; limit; effective = false }
+           }
+         when Agent_protocol.Id.Session.equal session_id requested
+              && n = limit
+              && n > 0
+              && n <= 24 -> Ok ()
+       | _ ->
+         Error
+           (Agent_protocol.Error.invalid_request
+              "The retained reader only reads the selected conversation"))
   in
   let developer_installation =
     Option.map developer_endpoint ~f:(fun endpoint ->
@@ -2243,9 +2292,11 @@ let start
       ?home
       ~process_start_identity
       ?(options = default_options)
+      ?(required_catalog_prompts = [])
       ?before_activation
       ?local_setup
       ?local_recovery_host
+      ?embedded_history_session
       ()
   =
   Mirage_crypto_rng_unix.use_default ();
@@ -2331,6 +2382,17 @@ let start
     Ok ()
   in
   let%bind () =
+    match embedded_history_session, local_recovery_host with
+    | None, _ -> Ok ()
+    | Some _, Some (Operator_authorization.Local_recovery_host.Durable _)
+      when equal_startup_mode options.startup_mode Operator_only
+           && not config.server.http.enabled -> Ok ()
+    | Some _, _ ->
+      Error
+        (Agent_protocol.Error.invalid_request
+           "The retained reader requires an isolated embedded host")
+  in
+  let%bind () =
     match before_activation, local_setup with
     | Some _, Some _ ->
       Error
@@ -2344,7 +2406,12 @@ let start
     | None -> validate_startup_config config
   in
   let%bind store, origin =
-    open_store ~sw ~env config.server ~process_start_identity
+    open_store
+      ~sw
+      ~env
+      config.server
+      ~process_start_identity
+      ~existing_only:(Option.is_some embedded_history_session)
     |> Result.map_error ~f:protocol_of_store
   in
   let startup_cleanup = Startup_cleanup.create ~sw ~store in
@@ -2412,13 +2479,14 @@ let start
         ~origin
         ~sw
         ~env
+        ~required_catalog_prompts
+        ~publish_catalog:(Option.is_none embedded_history_session)
         ~content_limits:options.content_limits
         ~root_invocation:options.root_invocation
         store
         config
         options.reviewer_resolver
         options.policy_evaluator_resolver
-      |> Result.map_error ~f:protocol_of_store
     in
     compose
       ~startup_cleanup
@@ -2432,6 +2500,7 @@ let start
       ~project_catalog
       ~project_sources
       ~local_recovery_host
+      ~embedded_history_session
       store
       built
       (Prompt_catalog_host.catalog project_catalog))

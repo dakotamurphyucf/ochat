@@ -6,6 +6,7 @@ module Request : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Request.t
     | Host_list of Authoring_context.Source_read.Host_list_request.t
     | Host_read of Authoring_context.Source_read.Host_read_request.t
     | Context_open of Authoring_context.Context.Open_request.t
@@ -17,6 +18,7 @@ module Request : sig
     | Document_replace of Authoring_context.Document.Replace_request.t
     | Document_close of Authoring_context.Document.Close_request.t
     | Bundle_begin of Authoring_bundle.Bundle.Begin.request
+    | Bundle_read_begin of Authoring_bundle.Bundle.Begin.request
     | Bundle_chunk of Authoring_bundle.Bundle.Chunk.request
     | Bundle_commit of Authoring_bundle.Bundle.Commit.request
     | Bundle_status of Authoring_bundle.Bundle.Status.request
@@ -37,6 +39,7 @@ module Response : sig
   type t =
     | Capabilities of Authoring_common.Capabilities.t
     | Roots of Authoring_context.Source_read.Roots_result.t
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Response.t
     | Host_list of Authoring_context.Source_read.Host_list_result.t
     | Host_read of Authoring_context.Source_read.Host_read_result.t
     | Context_open of Authoring_context.Context.t
@@ -48,6 +51,7 @@ module Response : sig
     | Document_replace of Authoring_context.Document.Result.t
     | Document_close of Authoring_context.Document.Result.t
     | Bundle_begin of Authoring_bundle.Bundle.Begin.response
+    | Bundle_read_begin of Authoring_bundle.Bundle.Begin.response
     | Bundle_chunk of Authoring_bundle.Bundle.Chunk.response
     | Bundle_commit of Authoring_bundle.Bundle.Commit.response
     | Bundle_status of Authoring_bundle.Bundle.Status.t

@@ -1,5 +1,10 @@
 open! Core
 
+type transport =
+  | Unix_socket
+  | Http
+  | Https
+
 type t =
   { name : string
   ; endpoint : string
@@ -8,6 +13,8 @@ type t =
   ; daemon_credential_file : string option
   ; document : Document_schema.Document.t option
   ; description : string
+  ; local_or_tls : bool
+  ; transport : transport
   }
 
 let create ~home ~name ~endpoint ~expected_server ~daemon_credential_file =
@@ -34,48 +41,102 @@ let create ~home ~name ~endpoint ~expected_server ~daemon_credential_file =
     ; daemon_credential_file
     ; document = None
     ; description = Endpoint.description validated
+    ; local_or_tls = Endpoint.is_local_or_tls validated
+    ; transport =
+        (match Endpoint.kind validated with
+         | Unix_socket -> Unix_socket
+         | Http when Endpoint.uses_tls validated -> Https
+         | Http -> Http)
     }
 ;;
 
 let name t = t.name
 let description t = t.description
 let expected_server t = t.expected_server
+let is_local_or_tls t = t.local_or_tls
+let transport t = t.transport
 
-let connect_with_features t ~sw ~env ~notification_capacity ~features =
+type initialized_connection =
+  { connection : Agent_client.Connection.t
+  ; initialized : Agent_protocol.Initialize.Response.t
+  }
+
+type verification =
+  | Connected of initialized_connection
+  | Different_server of
+      { expected : Agent_protocol.Id.Server.t
+      ; received : Agent_protocol.Id.Server.t
+      }
+
+let connect_checked
+      t
+      ~sw
+      ~env
+      ~notification_capacity
+      ?max_inbound_event_bytes
+      ?(probe_only = false)
+      ?(admit = fun () -> Ok ())
+      ~features
+      ()
+  =
   let open Result.Let_syntax in
+  let%bind () = admit () in
   let%bind bearer_token =
     match t.daemon_credential_file with
     | None -> Ok None
     | Some path -> Endpoint.load_bearer_token ~env ~path |> Result.map ~f:Option.some
   in
   let%bind endpoint = Endpoint.create ~home:t.home ~bearer_token t.endpoint in
-  let%bind connection = Endpoint.connect endpoint ~sw ~env ~notification_capacity in
+  let%bind () = admit () in
+  let%bind connection =
+    Endpoint.connect endpoint ~probe_only ~sw ~env ~notification_capacity
+  in
   let keep = ref false in
   Exn.protect
-    ~finally:(fun () -> if not !keep then Agent_client.Connection.close connection)
+    ~finally:(fun () ->
+      if not !keep
+      then Eio.Cancel.protect (fun () -> Agent_client.Connection.close connection))
     ~f:(fun () ->
-      let%bind initialized =
+      let%bind () = admit () in
+      let%bind _ =
         Agent_client.Session_handle.initialize_with_features
+          ?max_inbound_event_bytes
           connection
           ~implementation_name:"ochat-selected-host"
           ~implementation_version:"dev"
           ~features
       in
-      let%bind () =
-        match t.expected_server with
-        | None -> Ok ()
-        | Some expected when Agent_protocol.Id.Server.equal expected initialized.server_id
-          -> Ok ()
-        | Some _ ->
-          Error
+      let%bind initialized =
+        Result.of_option
+          (Agent_client.Connection.initialization connection)
+          ~error:
             (Agent_protocol.Error.create
-               Permission_denied
-               ~message:"selected connection profile resolved to a different host"
-               ~retryable:false
+               Interrupted
+               ~message:"the selected connection closed during initialization"
+               ~retryable:true
                ())
       in
-      keep := true;
-      Ok connection)
+      match t.expected_server with
+      | Some expected
+        when not (Agent_protocol.Id.Server.equal expected initialized.server_id) ->
+        Ok (Different_server { expected; received = initialized.server_id })
+      | None | Some _ ->
+        keep := true;
+        Ok (Connected { connection; initialized }))
+;;
+
+let connect_with_features t ~sw ~env ~notification_capacity ~features =
+  let open Result.Let_syntax in
+  let%bind verified = connect_checked t ~sw ~env ~notification_capacity ~features () in
+  match verified with
+  | Connected { connection; _ } -> Ok connection
+  | Different_server _ ->
+    Error
+      (Agent_protocol.Error.create
+         Permission_denied
+         ~message:"selected connection profile resolved to a different host"
+         ~retryable:false
+         ())
 ;;
 
 let connect t ~sw ~env ~notification_capacity =

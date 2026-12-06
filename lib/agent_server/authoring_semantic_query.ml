@@ -19,6 +19,9 @@ module Prefix_index = Authoring_provisional_index
 module Rows = Authoring_document_selection_rows
 module Rebind = Authoring_document_selection_rebind
 module Source_host = Authoring_source_host
+module Contract = Chatml.Chatml_compiler_contract
+module Compiler = Chatml_compilation
+module Overlay = Authoring_project_overlay
 
 module Limits = struct
   type t =
@@ -56,7 +59,8 @@ let lower_error = function
       | Unknown_source
       | Unknown_module
       | Invalid_location
-      | Nonzero_point_range )
+      | Nonzero_point_range
+      | Invalid_reference_start )
   | Display Chatml_type_display.Error.Invalid_max_bytes -> Owner.Error.Invalid_request
   | Evidence_mismatch | Invalid_site_projection
   | Display Chatml_type_display.Error.Foreign_root -> Owner.Error.Analysis_unavailable
@@ -368,6 +372,7 @@ type resolved =
   ; script : Document.Script.t option
   ; input_sources : (Chatmd_parser_input.t * Captured.t) list
   ; prefix_origin : Query.Prefix_origin.t option
+  ; provisional_contract : Contract.t option
   ; final_check_now : unit -> (unit, Owner.Error.t) result
   }
 
@@ -397,6 +402,7 @@ let resolve_project
     ; script = None
     ; input_sources = []
     ; prefix_origin = None
+    ; provisional_contract = None
     ; final_check_now = (fun () -> Ok ())
     }
   in
@@ -530,12 +536,21 @@ let resolve_document
     then Error Owner.Error.Stale_context
     else Ok (Authoring_source_host.Document_context.Parsed_capture.input_sources retained)
   in
-  let base ~script ~input_sources ~final_check_now facts inventory prefix_origin =
+  let base
+        ?provisional_contract
+        ~script
+        ~input_sources
+        ~final_check_now
+        facts
+        inventory
+        prefix_origin
+    =
     { facts
     ; inventory
     ; script = Some script
     ; input_sources
     ; prefix_origin
+    ; provisional_contract
     ; final_check_now
     }
   in
@@ -641,12 +656,121 @@ let resolve_document
       let snapshot = Semantics.Provisional.snapshot provisional in
       Ok
         (base
+           ~provisional_contract:
+             (Selection.Selected.contract
+                (Rebind.selected (Prefix_index.Document.selection document)))
            ~script:rebound
            ~input_sources
            ~final_check_now
            (Semantic (Query.Evidence.Provisional { provisional; full_source }))
            (Semantics.Snapshot.sources snapshot)
            (Some origin)))
+;;
+
+let authored_point
+      ~contexts
+      ~identity
+      script
+      input_sources
+      request
+      ~validate_editor_boundary
+      ~checkpoint
+  =
+  let open Result.Let_syntax in
+  let source = Q.Request.source request in
+  let authored_byte = Q.Request.byte_offset request in
+  let rec collect admitted found = function
+    | [] when not admitted -> Error Owner.Error.Stale_source
+    | [] -> Ok found
+    | (input, captured_source) :: remaining ->
+      checkpoint ();
+      let%bind observed =
+        Wire.source ~contexts ~identity captured_source
+        |> Result.map_error ~f:Authoring_semantic_error.wire
+      in
+      if not (P.Authoring.Source.equal source observed)
+      then collect admitted found remaining
+      else (
+        let%bind () =
+          if validate_editor_boundary
+          then
+            Chatml_editor_position.validate_byte_offset
+              captured_source
+              ~byte_offset:authored_byte
+            |> Result.map_error ~f:(fun _ -> Owner.Error.Invalid_request)
+          else Ok ()
+        in
+        match Document.Script.authored_point script ~input ~authored_byte ~checkpoint with
+        | Error _ -> Error Owner.Error.Invalid_request
+        | Ok (Unavailable _) -> collect true found remaining
+        | Ok (Exact_compiled_byte point) ->
+          (match found with
+           | None -> collect true (Some point) remaining
+           | Some prior when Int.equal prior point -> collect true found remaining
+           | Some _ -> Ok None))
+  in
+  let%bind point = collect false None input_sources in
+  match point with
+  | None -> Ok None
+  | Some point ->
+    let%map selected =
+      Wire.source ~contexts ~identity (Document.Script.selected_source script)
+      |> Result.map_error ~f:Authoring_semantic_error.wire
+    in
+    Some (selected, point)
+;;
+
+let check_configured_exports
+      (owner : Owner.t)
+      current
+      resolved
+      request
+      ~provisional
+      ~full_source
+      ~project_build_limits
+      ~limits
+      ~env
+      ~checkpoint
+  =
+  let open Result.Let_syntax in
+  let%bind prepared, contract =
+    match resolved.script, resolved.provisional_contract with
+    | Some script, Some contract -> Ok (Document.Script.selected_prepared script, contract)
+    | None, None ->
+      let%map overlay =
+        Overlay.prepare current ~limits:project_build_limits ~checkpoint
+        |> Result.map_error ~f:(function
+          | Overlay.Error.Context error -> error
+          | No_selected_contract -> Owner.Error.Selection_unavailable
+          | Work_limit | Lock_identity_unavailable -> Owner.Error.Resource_limit
+          | Invalid_overlay _ -> Owner.Error.Invalid_request)
+      in
+      ( Chatml_project_build.prepared (Overlay.Prepared.build overlay)
+      , Overlay.Prepared.contract overlay )
+    | None, Some _ | Some _, None -> Error Owner.Error.Stale_context
+  in
+  let policy = owner.analysis_policy in
+  Compiler.check_configured_exports
+    provisional
+    prepared
+    ~full_source
+    ~cursor_byte:(Q.Request.byte_offset request)
+    ~max_items:
+      (Int.min
+         Semantics.Configured_exports.max_members
+         (Int.min (Query.Limits.max_items limits) (Q.Request.max_items request)))
+    ~contract
+    ~limits:(Project.Policy.compilation policy)
+    ~max_dependency_depth:(Project.Policy.max_dependency_depth policy)
+    ~env
+  |> Result.map_error ~f:(function
+    | Compiler.Configured_exports_error.Policy error ->
+      Authoring_semantic_error.compilation (Policy error)
+    | Query Evidence_mismatch -> Owner.Error.Stale_context
+    | Query Resource_limit -> Owner.Error.Resource_limit)
+  |> Result.bind ~f:(fun exports ->
+    Query.configured_exports exports ~request ~limits ~checkpoint
+    |> Result.map_error ~f:lower_error)
 ;;
 
 let prepare
@@ -658,6 +782,8 @@ let prepare
       ~project_build_limits
       ~max_document_body_bytes
       ~limits
+      ~navigation_pages
+      ~env
       request
       ~checkpoint
   =
@@ -713,14 +839,6 @@ let prepare
       | Owner.Current.Document, A.Target.Project_input ->
         Error Owner.Error.Invalid_request
     in
-    let%bind _ =
-      current_source
-        ~contexts
-        ~identity
-        (Q.Request.source request)
-        resolved.inventory
-        ~checkpoint:charge
-    in
     let site_callback =
       sites
         ~contexts
@@ -731,23 +849,95 @@ let prepare
         ~prefix_origin:resolved.prefix_origin
         ~checkpoint:charge
     in
+    let compiled_point () =
+      let source = Q.Request.source request in
+      let%map _ =
+        current_source ~contexts ~identity source resolved.inventory ~checkpoint:charge
+      in
+      source, Q.Request.byte_offset request
+    in
+    let authored_point ~validate_editor_boundary =
+      match resolved.script with
+      | None -> Error Owner.Error.Invalid_request
+      | Some script ->
+        authored_point
+          ~contexts
+          ~identity
+          script
+          resolved.input_sources
+          request
+          ~validate_editor_boundary
+          ~checkpoint:charge
+    in
     let%bind payload =
-      (match resolved.facts with
-       | Semantic evidence ->
-         Query.project
-           evidence
-           ~request
-           ~sites:site_callback
-           ~limits:limits.projection
-           ~checkpoint:charge
-       | Syntax partial ->
-         Query.syntax_at
-           partial
-           ~request
-           ~sites:site_callback
-           ~limits:limits.projection
-           ~checkpoint:charge)
-      |> Result.map_error ~f:lower_error
+      match Q.Request.kind request, resolved.facts with
+      | Navigate { coordinates; after; _ }, Semantic (Query.Evidence.Complete snapshot) ->
+        let%bind start, next_cursor =
+          Pagination.Authoring_navigation.prepare
+            navigation_pages
+            (Operator_authorization.principal actor)
+            request
+            ~after
+          |> Result.map_error ~f:(fun _ -> Owner.Error.Invalid_request)
+        in
+        let%bind compiled_point =
+          match coordinates with
+          | Compiled_source -> Result.map (compiled_point ()) ~f:Option.some
+          | Authored_document -> authored_point ~validate_editor_boundary:false
+        in
+        Query.navigate
+          snapshot
+          ~request
+          ~compiled_point
+          ~start
+          ~next_cursor
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | Authored_type_at, Semantic (Query.Evidence.Complete snapshot) ->
+        let%bind compiled_point = authored_point ~validate_editor_boundary:true in
+        Query.authored_type_at
+          snapshot
+          ~request
+          ~compiled_point
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | ( Check_configured_exports
+        , Semantic (Query.Evidence.Provisional { provisional; full_source }) ) ->
+        check_configured_exports
+          owner
+          current
+          resolved
+          request
+          ~provisional
+          ~full_source
+          ~project_build_limits
+          ~limits:limits.projection
+          ~env
+          ~checkpoint:charge
+      | (Navigate _ | Check_configured_exports | Authored_type_at), _ ->
+        Error Owner.Error.Invalid_request
+      | _, Semantic evidence ->
+        let%bind _ = compiled_point () in
+        Query.project
+          evidence
+          ~request
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | _, Syntax partial ->
+        let%bind _ = compiled_point () in
+        Query.syntax_at
+          partial
+          ~request
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
     in
     let%bind response =
       Q.create ~request ~payload

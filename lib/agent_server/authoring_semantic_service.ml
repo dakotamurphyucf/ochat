@@ -89,6 +89,7 @@ type t =
   ; limits : Limits.t
   ; prefix_limits : Prefix.Limits.t
   ; query_limits : Query.Limits.t
+  ; navigation_pages : Pagination.t
   ; row_preparation : Authoring_document_row_preparation.t
   }
 
@@ -142,6 +143,7 @@ let create
   ; limits
   ; prefix_limits
   ; query_limits
+  ; navigation_pages = Pagination.create ()
   ; row_preparation
   }
 ;;
@@ -205,6 +207,7 @@ let analyze_document
       ~actor
       ~script_id
       ~checked_template
+      ~diagnostic_repairs
       ~checkpoint
       ~set_final_check
   =
@@ -345,6 +348,7 @@ let analyze_document
                   ~retained
                   ~script
                   ~selected_build
+                  ~diagnostic_repairs
                   ~env:t.env
                   ~contract:(Selection.Selected.contract selected)
                   ~checked_template
@@ -354,6 +358,12 @@ let analyze_document
 
 let analyze t ~actor ~connection request =
   let expected = Analysis.Analyze.Request.context request in
+  let diagnostic_repairs =
+    Option.exists (Connection_context.authoring_negotiation connection) ~f:(fun lease ->
+      Connection_context.Authoring_negotiation.selected
+        lease
+        P.Authoring.Features.diagnostic_repairs)
+  in
   let borrowed_index = ref None in
   let borrowed_identity = ref None in
   let final_check = ref (fun () -> Ok ()) in
@@ -397,6 +407,7 @@ let analyze t ~actor ~connection request =
               current
               ~env:t.env
               ~build_limits:t.project_build_limits
+              ~diagnostic_repairs
               ~checked_template:
                 (Analysis.Analyze.Request.prepare_checked_template request)
               ~template_limits:t.checked_template_limits
@@ -407,6 +418,7 @@ let analyze t ~actor ~connection request =
               current
               ~actor
               ~script_id
+              ~diagnostic_repairs
               ~checked_template:
                 (Analysis.Analyze.Request.prepare_checked_template request)
               ~checkpoint:charge
@@ -421,6 +433,12 @@ let analyze t ~actor ~connection request =
 
 let prefix t ~actor ~connection request =
   let expected = Analysis.Prefix.Request.context request in
+  let configured_member_prefix =
+    Option.exists (Connection_context.authoring_negotiation connection) ~f:(fun lease ->
+      Connection_context.Authoring_negotiation.selected
+        lease
+        P.Authoring.Features.configured_exports)
+  in
   let final_check = ref (fun () -> Ok ()) in
   let remaining = ref (Prefix.Limits.max_host_work_steps t.prefix_limits) in
   let result =
@@ -455,6 +473,7 @@ let prefix t ~actor ~connection request =
               ~project_metadata:t.project_metadata
               ~project_build_limits:t.project_build_limits
               ~limits:t.prefix_limits
+              ~configured_member_prefix
               request
               ~checkpoint:charge
           in
@@ -483,44 +502,57 @@ let query t ~actor ~connection request =
     | Provisional provisional -> Analysis.Prefix.capture provisional
   in
   let expected = Analysis.Capture.context capture in
-  let final_check = ref (fun () -> Ok ()) in
+  let feature : Owner.Selected_feature.t =
+    match Analysis.Query.Request.kind request with
+    | Navigate _ -> Binding_navigation
+    | Authored_type_at -> Authored_type_at
+    | Check_configured_exports -> Configured_exports
+    | _ -> Semantic
+  in
+  let check_prepared = ref (fun () -> Ok ()) in
+  let final_check () = !check_prepared () in
+  let with_evidence =
+    match feature, evidence with
+    | Configured_exports, Provisional provisional ->
+      Host.with_current_configured_query
+        t.owner
+        ~actor
+        ~connection
+        ~provisional
+        ~final_check
+    | _ -> Host.with_current ~feature ~final_check t.owner ~actor ~connection ~expected
+  in
   let result =
-    Host.with_current
-      ~feature:Owner.Selected_feature.Semantic
-      ~final_check:(fun () -> !final_check ())
-      t.owner
-      ~actor
-      ~connection
-      ~expected
-      ~checkpoint:Eio.Fiber.check
-      ~f:(fun current ~checkpoint ->
-        let open Result.Let_syntax in
-        (* This callback runs outside Core's nonyielding publication gate. *)
-        let until_yield = ref 16 in
-        let query_checkpoint () =
-          checkpoint ();
-          decr until_yield;
-          if !until_yield <= 0
-          then (
-            until_yield := 16;
-            Eio.Fiber.yield ();
-            checkpoint ())
-        in
-        let%map prepared =
-          Query.prepare
-            t.owner
-            current
-            ~actor
-            ~script_selection:t.script_selection
-            ~project_metadata:t.project_metadata
-            ~project_build_limits:t.project_build_limits
-            ~max_document_body_bytes:t.limits.max_document_bundle_bytes
-            ~limits:t.query_limits
-            request
-            ~checkpoint:query_checkpoint
-        in
-        (final_check := fun () -> Query.final_check_now prepared);
-        prepared)
+    with_evidence ~checkpoint:Eio.Fiber.check ~f:(fun current ~checkpoint ->
+      let open Result.Let_syntax in
+      (* This callback runs outside Core's nonyielding publication gate. *)
+      let until_yield = ref 16 in
+      let query_checkpoint () =
+        checkpoint ();
+        decr until_yield;
+        if !until_yield <= 0
+        then (
+          until_yield := 16;
+          Eio.Fiber.yield ();
+          checkpoint ())
+      in
+      let%map prepared =
+        Query.prepare
+          t.owner
+          current
+          ~actor
+          ~script_selection:t.script_selection
+          ~project_metadata:t.project_metadata
+          ~project_build_limits:t.project_build_limits
+          ~max_document_body_bytes:t.limits.max_document_bundle_bytes
+          ~limits:t.query_limits
+          ~navigation_pages:t.navigation_pages
+          ~env:t.env
+          request
+          ~checkpoint:query_checkpoint
+      in
+      (check_prepared := fun () -> Query.final_check_now prepared);
+      prepared)
   in
   Result.map result ~f:Query.response
 ;;

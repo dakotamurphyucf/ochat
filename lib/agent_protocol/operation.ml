@@ -113,6 +113,12 @@ let state_of_json json =
   | _ -> Error (Protocol_error.invalid_request "unknown operation state")
 ;;
 
+let is_active t =
+  match t.state with
+  | Starting | Running | Cancelling -> true
+  | Completed | Failed _ | Cancelled | Interrupted _ -> false
+;;
+
 let to_json t =
   `Object
     [ "id", Id.Operation.to_json t.id

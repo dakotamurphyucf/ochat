@@ -6,10 +6,10 @@ upload it, then Check or execute that exact revision. This reference explains
 how to compose those services. For a terminal you can use immediately, start
 with the [ChatML REPL walkthrough](chatml-development-workflow.md).
 
-These APIs are shipped; a desktop IDE, completion popup and embedded chat-TUI
-REPL panel are future consumers. The standalone `chatml-repl` frontend provides
-multiline input, highlighting, type inspection and explicit Task execution.
-It does not expose all the editor services described here.
+[Agent Studio on Desktop](desktop-studio.md) uses these services for checked
+source assistance, Testing and the ChatML REPL on a provisioned Apple Silicon
+build. The standalone `chatml-repl` frontend provides multiline input,
+highlighting, type inspection and explicit Task execution.
 
 ## Choose the operation you need
 
@@ -48,6 +48,14 @@ Authoring features are independent negotiated capabilities:
 - `authoring.semantic.v1` adds compiler-backed analysis and queries; it needs core.
 - `authoring.lexical.v1` adds bounded source highlighting; it needs core.
 - `authoring.assistance.v1` adds markup and source-backed suggestions; it needs core.
+- `authoring.diagnostic_repairs.v1` allows Analyze to include an exact member
+  spelling repair; it needs semantic analysis.
+- `authoring.authored_type_at.v1` enables checked type information at exact
+  authored points of selected ChatMD scripts. It requires core and semantic
+  analysis.
+- `authoring.configured_exports.v1` enables first-use queries for public
+  members of an admitted configured module. It requires core and semantic
+  analysis.
 - `authoring.bundle.v1` supports immutable uploads and can be installed alone.
 
 The default document service can provide local markup help without an installed
@@ -110,6 +118,20 @@ full-document result still owns diagnostics. Editing does not implicitly fetch
 new imports; explicitly Analyze or refresh when the captured dependency view
 needs to change.
 
+For a first use such as `Review_policy.`, request `check_configured_exports`
+with the [current provisional source and caret](../agent-server/protocol.md#first-use-configured-module-members).
+With the feature selected, an initial `Review_policy.` or `let answer = Review_policy.`
+in the selected entry or script can use its checked empty scope. A fragment
+such as `Review_policy.ap` can also use the preceding checked top-level boundary
+when the compiler rejects that exact member. Prefix retains the draft's source
+and caret for the query.
+This checks the configured module and only its required dependencies under
+the captured environment. A companion interface controls its public members.
+The result supplies checked signatures without running initializers or tools.
+Use an unavailable state if the current tail leaves scope uncertain or the
+module cannot be checked. A shadowed qualifier belongs to ordinary lexical
+completion.
+
 Navigation follows source ownership and public signatures. A definition can be
 in a captured dependency or older source; preserve its ID/digest rather than
 opening current disk text at a guessed offset. Completion results from a
@@ -131,6 +153,24 @@ projection; show the native site and qualified related context. An approximate
 projection must remain visibly approximate. Diagnostic clipping and omitted
 related sites are explicit output limits, not proof that there are no other
 errors.
+
+An unknown member of a directly configured module can carry one
+`member_replacement` when a single checked export differs by one character and
+the checker has an exact token site. The wire field is present only when
+diagnostic repairs were selected during Initialize. Its range is the exact
+authored projection for an embedded ChatMD body or the primary range for
+standalone ChatML. Unresolved external, approximate and missing sites carry
+only the diagnostic. Consumers can offer a draft edit when that same source,
+digest and editor revision remain current, and recheck after the edit.
+
+In Studio, **Problems** follows the current draft and its selected host and
+environment. Activate a diagnostic to reveal its exact source range when the
+matching document is open. **Quick fix** applies the offered replacement to
+the current draft, selects the replacement and can be undone in one step.
+Saving remains a separate action. Problems reports when full-file highlighting
+is unavailable or limited. The source stays editable, and its independently
+available syntax colors can remain visible.
+
 
 ## 4. Offer local assistance without executing the document
 
@@ -162,13 +202,65 @@ Local save belongs to the editor's filesystem owner:
 2. Refresh the Authoring context against its current generation.
 3. Analyze the returned revision and use that new identity for later requests.
 
-For a remote source closure, use the bundle methods:
+In desktop Studio, choose **Local working copy → Choose local folder** to admit
+one folder for file operations. **File actions** creates a ChatMD file without
+replacing an existing member and supports renaming eligible standalone ChatMD
+files. Host source and captured revision tabs are read-only. An exported copy
+must be selected as a local folder before Studio can edit it.
+
+**Save** (⌘S) captures the current native editor revision, checks the original
+regular file's identity, bytes and metadata, and exchanges it for the new
+contents using the filesystem's atomic exchange. Studio preserves supported
+ownership and permissions. It refuses symbolic links, multiply linked files,
+unsupported metadata and filesystems without the required exchange support. If
+you keep typing during Save, the acknowledged revision becomes the disk
+checkpoint and the later edits remain dirty.
+
+Review a disk conflict before replacing your editor contents. **Back up and
+reload** retains the exact draft for **Restore backed-up draft**. **Keep draft
+and close** retains the draft in the current app lifetime. These draft backups
+are bounded in memory. Discard requires an explicit confirmation for the current
+editor revision.
+
+If the exchange displaced an unexpected file or Studio cannot verify the
+commit, keep the recovery copy shown in the diagnostic. The exchanged-out
+object stays in `.ochat-save-…/previous` alongside the destination, under the
+member's directory. Inspect both versions before doing further file operations.
+A separate process that already has the displaced file open can continue
+writing that inode. Studio cannot recover later writes to it once the verified
+displaced object is removed.
+
+**Capture saved sources** reobserves the complete bounded saved member set,
+including the selected Project declaration, target and environment. To prepare
+one saved Project entry for Developer work, choose an authorized **Studio
+runtime** and **Source root**, then select **Verify saved Project** in Agent
+definition. Studio checks that the runtime has captured the same manifest and
+every saved source, along with the selected entry and environment. A mismatch
+requires fresh review. Editor drafts are separate from the saved capture.
+Developer commands still require the runtime's authorization for that operation.
+
+Use the bundle methods to publish a remote source closure.
 
 1. Begin an upload with its bounded manifest and, when required, exact parent.
 2. Send exact member chunks at their expected offsets.
 3. Commit with the explicit idempotency identity, then read Status until its
    validation/publication outcome is known.
 4. Open or rebind to the published immutable revision under the installed policy.
+
+If the Begin reply is lost, use Read Begin with the original manifest, key and
+parent to recover the upload ID. The runtime checks the current grant before
+disclosing the original receipt. Read Begin does not open another upload or
+restore an expired parent. Once the upload ID is known, use Status to check the
+outcome.
+
+In Studio, **Check status** observes the original request. If Studio can establish
+that it never sent Commit, a fresh check on the same approved runtime may offer
+**Review new publication…**. The review identifies the saved revision,
+destination and earlier request. **Publish standalone revision** confirms a
+separate request with no original session context. An unavailable lookup leaves
+the earlier outcome unknown. **Check original status** remains available for that
+request and never resumes its upload. An unresolved Commit or validation
+continues to block a new publication.
 
 Upload write, publication, bundle read and rebind are independent grants.
 Acceptance of a commit can precede publication; do not execute it merely because

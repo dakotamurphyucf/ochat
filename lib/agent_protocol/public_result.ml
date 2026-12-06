@@ -11,7 +11,8 @@ module Non_history = struct
     | Method_result.Provider_login_challenge _
     | Session_get _
     | Session_create _
-    | Session_attach _ ->
+    | Session_attach _
+    | Session_attach_observed _ ->
       Error
         (Protocol_error.invalid_request
            "response requires an explicit history or private projection")
@@ -40,6 +41,7 @@ module Non_history = struct
     | Session_seed _
     | Session_list _
     | Session_configuration_get _
+    | Session_configuration_options _
     | Session_configuration_update _
     | Instructions _
     | Recovery_enable _
@@ -47,9 +49,14 @@ module Non_history = struct
     | Recovery_history _
     | Recovery_range _
     | Recovery_asset_read _
+    | Recovery_context_facts _
     | Recovery_status _
+    | Recovery_owned_notes _
+    | Recovery_note_shared_read _
+    | Recovery_note_delivery _
     | Recovery_note_shares _
     | Recovery_rollover _
+    | Recovery_checkpoint_rollover _
     | Recovery_followup _
     | Goal_query _
     | Goal_control _
@@ -78,6 +85,8 @@ module Non_history = struct
     | Session_send_message _
     | Session_runs _
     | Session_run _
+    | Session_run_fresh_query _
+    | Session_run_fresh_start _
     | Session_pending_inputs _
     | Session_pending_input _
     | Session_cancel_pending_input _
@@ -91,6 +100,7 @@ module Non_history = struct
     | Session_rebuild _
     | Session_upgrade_prompt _
     | Session_delete _
+    | Session_retained_delete _
     | Session_restore _
     | Session_resume _
     | Permission_list _
@@ -118,6 +128,10 @@ module Attach = struct
     | Current
     | Events of Public_durable_event.t list
     | Snapshot of Public_snapshot.t
+    | Bounded_snapshot of
+        { snapshot : Public_snapshot.t
+        ; budget : History_budget.t
+        }
   [@@deriving sexp_of]
 
   type t =
@@ -134,6 +148,12 @@ module Attach = struct
       `Object
         [ "type", `String "events"
         ; "events", `Array (List.map events ~f:Public_durable_event.to_json)
+        ]
+    | Bounded_snapshot { snapshot; budget } ->
+      `Object
+        [ "type", `String "bounded_snapshot"
+        ; "snapshot", Public_snapshot.to_json snapshot
+        ; "budget", History_budget.to_json budget
         ]
     | Snapshot snapshot ->
       `Object [ "type", `String "snapshot"; "snapshot", Public_snapshot.to_json snapshot ]
@@ -156,6 +176,13 @@ module Attach = struct
       Result.map
         (Json_codec.required_as fields "snapshot" Public_snapshot.of_json)
         ~f:(fun x -> Snapshot x)
+    | "bounded_snapshot" ->
+      let%bind budget = Json_codec.required_as fields "budget" History_budget.of_json in
+      let%bind snapshot =
+        Json_codec.required_as fields "snapshot" Public_snapshot.of_json
+      in
+      let%map () = Bounded_history.validate_snapshot budget snapshot in
+      Bounded_snapshot { snapshot; budget }
     | _ -> Error (Protocol_error.invalid_request "unknown attach replay disposition")
   ;;
 
@@ -187,7 +214,7 @@ module Attach = struct
     let%map () =
       match replay with
       | Current -> Ok ()
-      | Snapshot snapshot ->
+      | Snapshot snapshot | Bounded_snapshot { snapshot; _ } ->
         let snapshot = Public_snapshot.fields snapshot in
         if
           Id.Session.equal attachment.session_id snapshot.session.id
@@ -245,6 +272,7 @@ type t =
   | Private_provider_challenge of Provider_operator.Private_challenge.t
   | Session_get of Public_snapshot.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_create of Create.t
   | Non_history of Non_history.t
 [@@deriving sexp_of]
@@ -253,6 +281,7 @@ let method_name = function
   | Private_provider_challenge _ -> "provider.login.challenge"
   | Session_get _ -> "session.get"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_create _ -> "session.create"
   | Non_history value -> Method_result.method_name (Non_history.value value)
 ;;
@@ -261,7 +290,7 @@ let to_json = function
   | Private_provider_challenge value ->
     Provider_operator.Private_challenge.Authorized_transport.to_json value
   | Session_get snapshot -> Public_snapshot.to_json snapshot
-  | Session_attach attached -> Attach.to_json attached
+  | Session_attach attached | Session_attach_observed attached -> Attach.to_json attached
   | Session_create created -> Create.to_json created
   | Non_history value -> Method_result.to_json (Non_history.value value)
 ;;
@@ -278,6 +307,8 @@ let of_json ~method_ json =
     Result.map (Public_snapshot.of_json json) ~f:(fun value -> Session_get value)
   | "session.attach" ->
     Result.map (Attach.of_json json) ~f:(fun value -> Session_attach value)
+  | "session.attach_observed" ->
+    Result.map (Attach.of_json json) ~f:(fun value -> Session_attach_observed value)
   | "session.create" ->
     Result.map (Create.of_json json) ~f:(fun value -> Session_create value)
   | _ ->

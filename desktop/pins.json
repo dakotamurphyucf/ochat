@@ -1,0 +1,20 @@
+{
+  "gpuio": {
+    "commit": "ccb265219d6bce29f6d0584df3340feb51a9185c",
+    "tree": "02c62fae7a9d49a189e42ed3c57a8308973eee1b",
+    "epoch": 12,
+    "source": "https://codeload.github.com/dakotamurphyucf/gpuio/tar.gz/ccb265219d6bce29f6d0584df3340feb51a9185c",
+    "directory": "gpuio-ccb265219d6bce29f6d0584df3340feb51a9185c",
+    "sha256": "ffccde940f7c5e45d7849746401ed330d1e49224fa2195936c1d209d051057e9",
+    "rust": "1.97.1",
+    "vendor": ["abstract_algebra", "bonsai", "incr_dom", "incr_map", "incr_select", "incremental", "ppx_pattern_bind", "virtual_dom"]
+  },
+  "fonts": {
+    "commit": "ba3013d72a8419a22c758cc51c44e04ac7ea565b",
+    "files": {
+      "Fonts/IBMPlexMono-Regular.otf": "372fe8f8a459baef84ee346b0a478084e80c46bd299a0c27bcb0f3412f5a9d28",
+      "Fonts/IBMPlexMono-Medium.otf": "f7db820bddfbf7fce52946e69fee89a150938d401d82850cdf975b2c4c31b97b",
+      "Fonts/OFL.txt": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+    }
+  }
+}

@@ -223,8 +223,24 @@ let deny_tool message =
        (Agent_protocol.Error.create Permission_denied ~message ~retryable:false ()))
 ;;
 
+let delegates_permission config ~name =
+  Set.mem config.Config.delegated_permission_tools name
+;;
+
+let tool_batch_order config ~name
+  : Chat_response.In_memory_stream.Tool_dispatch.batch_order
+  =
+  if
+    delegates_permission config ~name
+    || not
+         (Permission_policy.may_request_operation_permission
+            config.Config.permission_profile)
+  then Concurrent
+  else Operation_barrier
+;;
+
 let authorize_tool config input capabilities ~kind ~name ~payload ~call_id =
-  if Set.mem config.Config.delegated_permission_tools name
+  if delegates_permission config ~name
   then ()
   else (
     let invocation = invocation ~kind ~name ~payload in
@@ -512,6 +528,7 @@ let run
         ~on_scoped_tool_execution:(fun ~scope event ->
           let event = tool_activity config ~scope event |> require_ok in
           publish_live (Agent_protocol.Event.Recoverable.Tool_activity event))
+        ~tool_batch_order:(tool_batch_order config)
         ~authorize_tool:(authorize_tool config input capabilities)
         ?dispatch_tool:
           (Option.map dispatch_tool ~f:(fun make -> make ~input ~capabilities))

@@ -1611,6 +1611,70 @@ let parse_recovery_capacity context path sexp =
   | _ -> shape_error context (path ^ ".mode") "off, manual or automatic"
 ;;
 
+let parse_configuration_choices context path sexp =
+  let module Policy = Configuration_choices in
+  let open Result.Let_syntax in
+  let invalid path message =
+    fail
+      context
+      ~code:"config.configuration_choices"
+      ~path
+      ~message
+      ~remediation:
+        "Declare only approved model identifiers and supported reasoning effort."
+  in
+  let choice path sexp =
+    let%bind fields = record context path sexp in
+    let%bind () = ensure_allowed context path fields [ "model"; "reasoning_effort" ] in
+    let%bind model =
+      required context path fields "model" >>= atom context (path ^ ".model")
+    in
+    let%bind effort =
+      match field fields "reasoning_effort" with
+      | None -> Ok None
+      | Some value ->
+        let effort_path = path ^ ".reasoning_effort" in
+        let%bind name = atom context effort_path value in
+        (match Policy.Choice.effort_of_string name with
+         | Ok effort -> Ok (Some effort)
+         | Error error -> invalid effort_path error.message)
+    in
+    match Policy.Choice.create ~model ?effort () with
+    | Ok choice -> Ok choice
+    | Error error -> invalid path error.message
+  in
+  let group sexp =
+    let path = path ^ "[]" in
+    let%bind fields = record context path sexp in
+    let%bind () =
+      ensure_allowed context path fields [ "adapter"; "profile"; "choices" ]
+    in
+    let required_atom name =
+      required context path fields name >>= atom context (path ^ "." ^ name)
+    in
+    let%bind adapter = required_atom "adapter" in
+    let%bind profile = required_atom "profile" in
+    let%bind rows =
+      required context path fields "choices" >>= list context (path ^ ".choices")
+    in
+    let choice_path = path ^ ".choices[]" in
+    let%map choices = Result.all (List.map rows ~f:(choice choice_path)) in
+    { Policy.adapter; profile; choices }
+  in
+  let%bind groups = list context path sexp in
+  let%bind groups = Result.all (List.map groups ~f:group) in
+  match Policy.create groups with
+  | Ok policy -> Ok policy
+  | Error message -> invalid path message
+;;
+
+let configuration_choices context path fields =
+  match field fields "configuration_choices" with
+  | None -> Ok None
+  | Some value ->
+    parse_configuration_choices context path value |> Result.map ~f:Option.some
+;;
+
 let parse_server context sexp =
   let path = "server" in
   let open Result.Let_syntax in
@@ -1627,6 +1691,7 @@ let parse_server context sexp =
     ; "session_helpers"
     ; "authoring_packages"
     ; "authoring_budget"
+    ; "configuration_choices"
     ; "unix_socket"
     ; "http"
     ; "shutdown_grace_ms"
@@ -1719,6 +1784,9 @@ let parse_server context sexp =
     | Some value ->
       parse_authoring_budget context "server.authoring_budget" value
       |> Result.map ~f:Option.some
+  in
+  let%bind configuration_choices =
+    configuration_choices context "server.configuration_choices" fields
   in
   let%bind unix_socket =
     required context path fields "unix_socket"
@@ -1850,6 +1918,7 @@ let parse_server context sexp =
     ; session_helpers
     ; authoring_packages
     ; authoring_budget
+    ; configuration_choices
     ; unix_socket
     ; http
     ; shutdown_grace_ms
@@ -2388,6 +2457,75 @@ let validate_references context workspaces prompts profiles grants =
   | None, None, None -> validate_grant_references context workspaces prompts grants
 ;;
 
+let extend_local_catalog ~env (primary : Config.t) ~prompts ~workspaces =
+  let context =
+    { env
+    ; source_file = primary.source_file
+    ; source_directory = Filename.dirname primary.source_file
+    }
+  in
+  let open Result.Let_syntax in
+  let validate_id path id =
+    identifier context path (Sexp.Atom id) |> Result.map ~f:ignore
+  in
+  let validate_path path source =
+    if
+      Filename.is_absolute source
+      && (not (String.mem source '\000'))
+      && String.equal source (normalize_absolute source)
+    then Ok ()
+    else
+      fail
+        context
+        ~code:"config.invalid_path"
+        ~path
+        ~message:"configured source path must be absolute and normalized"
+        ~remediation:
+          "Supply a normalized absolute path to the explicitly selected source."
+  in
+  let validate_workspace (workspace : Config.Workspace.t) =
+    let%bind () = validate_id "workspaces[].id" workspace.id in
+    match workspace.source with
+    | Physical path -> validate_path "workspaces[].source.physical" path
+    | Temporary { managed_root; _ } ->
+      (match managed_root with
+       | None -> Ok ()
+       | Some root -> validate_path "workspaces[].source.managed_root" root)
+  in
+  let validate_prompt (prompt : Config.Prompt.t) =
+    let%bind () = validate_id "prompts[].id" prompt.id in
+    let%bind () = validate_path "prompts[].path" prompt.path in
+    match prompt.runtime_policy with
+    | None -> Ok ()
+    | Some policy -> validate_id "prompts[].runtime_policy" policy
+  in
+  let%bind () = Result.all_unit (List.map workspaces ~f:validate_workspace) in
+  let%bind () = Result.all_unit (List.map prompts ~f:validate_prompt) in
+  let config =
+    { primary with
+      prompts = primary.prompts @ prompts
+    ; workspaces = primary.workspaces @ workspaces
+    }
+  in
+  let%bind () =
+    validate_duplicates
+      context
+      config.workspaces
+      config.prompts
+      config.permission_profiles
+      config.manifest_grants
+  in
+  let%map () =
+    validate_references
+      context
+      config.workspaces
+      config.prompts
+      config.permission_profiles
+      config.manifest_grants
+  in
+  config
+;;
+
 let validate_workspace_paths context workspaces =
   match
     List.find_map workspaces ~f:(fun workspace ->
@@ -2576,7 +2714,74 @@ let validate ~env raw =
 module Local_policy_file = struct
   let maximum_file_bytes = 9 * 1024 * 1024
 
-  let load ~env ~path =
+  let read_stream ~env ~path =
+    try
+      Eio.Switch.run (fun sw ->
+        let flow = Eio.Path.open_in ~sw Eio.Path.(Eio.Stdenv.fs env / path) in
+        Ok (Eio.Buf_read.(parse_exn take_all) flow ~max_size:maximum_file_bytes))
+    with
+    | Eio.Cancel.Cancelled _ as cancelled -> raise cancelled
+    | exn -> Error (Exn.to_string exn)
+  ;;
+
+  let read_native_regular ~subject path =
+    let regular_file = subject ^ " must be a readable regular file" in
+    let changed = subject ^ " changed during the read" in
+    Eio_unix.run_in_systhread ~label:("read " ^ subject) (fun () ->
+      let module Unix = Caml_unix in
+      try
+        let selected = Unix.LargeFile.stat path in
+        match selected.st_kind with
+        | S_REG ->
+          (* Open nonblocking and check the exact descriptor before reading. An
+             operator file can be replaced between the path check and open. *)
+          let file = Unix.openfile path [ O_RDONLY; O_NONBLOCK; O_CLOEXEC ] 0 in
+          Exn.protect
+            ~finally:(fun () -> Unix.close file)
+            ~f:(fun () ->
+              let initial = Unix.LargeFile.fstat file in
+              match initial.st_kind with
+              | S_REG
+                when not
+                       (Int.equal selected.st_dev initial.st_dev
+                        && Int.equal selected.st_ino initial.st_ino) -> Error changed
+              | S_REG
+                when Int64.(
+                       initial.st_size >= 0L
+                       && initial.st_size <= of_int maximum_file_bytes) ->
+                let size = Int64.to_int_exn initial.st_size in
+                let contents = Bytes.create (size + 1) in
+                let rec read offset =
+                  if offset > size
+                  then Error changed
+                  else (
+                    match Unix.read file contents offset (size + 1 - offset) with
+                    | 0 when offset = size ->
+                      let current = Unix.LargeFile.fstat file in
+                      if
+                        Int64.equal initial.st_size current.st_size
+                        && Float.equal initial.st_mtime current.st_mtime
+                        && Float.equal initial.st_ctime current.st_ctime
+                      then Ok (Stdlib.Bytes.sub_string contents 0 size)
+                      else Error changed
+                    | 0 -> Error changed
+                    | count -> read (offset + count))
+                in
+                read 0
+              | S_REG -> Error (subject ^ " exceeds the 9 MiB file limit")
+              | _ -> Error regular_file)
+        | _ -> Error regular_file
+      with
+      | Unix.Unix_error _ -> Error regular_file)
+  ;;
+
+  let read_regular ~subject ~env ~path =
+    match Eio.Path.native Eio.Path.(Eio.Stdenv.fs env / path) with
+    | Some path when Filename.is_absolute path -> read_native_regular ~subject path
+    | Some _ | None -> Error (subject ^ " must name an absolute native file")
+  ;;
+
+  let load_with ~read ~env ~path =
     let context = { env; source_file = path; source_directory = Filename.dirname path } in
     let invalid message =
       fail
@@ -2588,36 +2793,69 @@ module Local_policy_file = struct
     in
     if not (Filename.is_absolute path)
     then invalid "local policy path must be absolute"
-    else
-      Eio.Switch.run (fun sw ->
-        let contents =
-          try
-            let flow = Eio.Path.open_in ~sw Eio.Path.(Eio.Stdenv.fs env / path) in
-            Ok (Eio.Buf_read.(parse_exn take_all) flow ~max_size:maximum_file_bytes)
-          with
-          | Eio.Cancel.Cancelled _ as cancelled -> raise cancelled
-          | exn -> Error (Exn.to_string exn)
-        in
-        let open Result.Let_syntax in
-        let%bind contents =
-          Result.map_error contents ~f:(fun message ->
-            [ diagnostic
-                context
-                ~code:"config.embedded_local"
-                ~path:"$"
-                ~message
-                ~remediation:"Use a readable local policy below 9 MiB."
-            ])
-        in
-        let%bind () =
-          if Embedded_local_template.finite_syntax contents
-          then Ok ()
-          else invalid "local policy exceeds its syntax depth or node budget"
-        in
-        let%map raw = Config_parser.parse_string ~source_file:path contents in
-        context, raw.forms)
+    else (
+      let contents = read ~env ~path in
+      let open Result.Let_syntax in
+      let%bind contents =
+        Result.map_error contents ~f:(fun message ->
+          [ diagnostic
+              context
+              ~code:"config.embedded_local"
+              ~path:"$"
+              ~message
+              ~remediation:"Use a readable local policy below 9 MiB."
+          ])
+      in
+      let%bind () =
+        if Embedded_local_template.finite_syntax contents
+        then Ok ()
+        else invalid "local policy exceeds its syntax depth or node budget"
+      in
+      let%map raw = Config_parser.parse_string ~source_file:path contents in
+      context, raw.forms)
   ;;
+
+  let load = load_with ~read:read_stream
+  let load_regular ~subject = load_with ~read:(read_regular ~subject)
 end
+
+let load_local_catalog_with_choices ~env ~path =
+  let open Result.Let_syntax in
+  let context = { env; source_file = path; source_directory = Filename.dirname path } in
+  let%bind () =
+    match
+      Filename.is_absolute path && Eio.Path.is_file Eio.Path.(Eio.Stdenv.fs env / path)
+    with
+    | true -> Ok ()
+    | false | (exception Eio.Io _) ->
+      fail
+        context
+        ~code:"config.local_catalog_file"
+        ~path:"$"
+        ~message:"local catalog must be a readable regular file at an absolute path"
+        ~remediation:"Supply the absolute path to the trusted catalog file."
+  in
+  let%bind context, forms =
+    Local_policy_file.load_regular ~subject:"local catalog" ~env ~path
+  in
+  let%bind top = top_fields context forms in
+  let%bind () =
+    ensure_allowed context "$" top [ "workspaces"; "prompts"; "configuration_choices" ]
+  in
+  let%bind choices = configuration_choices context "configuration_choices" top in
+  let parse_rows =
+    if Option.is_some choices then parse_optional_section_list else parse_section_list
+  in
+  let%bind workspaces = parse_rows context top "workspaces" parse_workspace in
+  let%bind prompts = parse_rows context top "prompts" parse_prompt in
+  let%map () = validate_workspace_paths context workspaces in
+  workspaces, prompts, choices
+;;
+
+let load_local_catalog ~env ~path =
+  load_local_catalog_with_choices ~env ~path
+  |> Result.map ~f:(fun (workspaces, prompts, _) -> workspaces, prompts)
+;;
 
 let load_recovery_capacity ~env ~path =
   let open Result.Let_syntax in
@@ -2645,9 +2883,9 @@ module Embedded_local = struct
     ; developer_scopes : Agent_protocol.Scope.Set.t
     }
 
-  let load ~env ~path =
+  let load_with ~read ~env ~path =
     let open Result.Let_syntax in
-    let%bind context, forms = Local_policy_file.load ~env ~path in
+    let%bind context, forms = read ~env ~path in
     let%bind sections = top_fields context forms in
     let%bind () =
       ensure_allowed
@@ -2666,6 +2904,12 @@ module Embedded_local = struct
     let%bind _ = required context "$" sections "developer" in
     let%map _ = required context "$" sections "developer_scopes" in
     { context; sections }
+  ;;
+
+  let load = load_with ~read:Local_policy_file.load
+
+  let load_regular_file =
+    load_with ~read:(Local_policy_file.load_regular ~subject:"local policy")
   ;;
 
   let bind (t : t) ~env ~operator_id =
@@ -2794,15 +3038,21 @@ module Embedded_local = struct
       then Error (invalid "local policy conflicts with an existing configured section")
       else Ok ()
     in
-    let%bind prompt =
-      match config.prompts with
-      | [ prompt ] when String.equal prompt.id "embedded.prompt" -> Ok prompt
+    let is_embedded_prompt (prompt : Config.Prompt.t) =
+      String.equal prompt.id "embedded.prompt"
+    in
+    let%bind prompt, catalog_prompts =
+      match List.partition_tf config.prompts ~f:is_embedded_prompt with
+      | [ prompt ], catalog_prompts -> Ok (prompt, catalog_prompts)
       | _ -> Error (invalid "local policy requires the generated embedded prompt")
     in
     let%bind () =
-      match config.workspaces with
-      | [ workspace ] when String.equal workspace.id "embedded.workspace" -> Ok ()
-      | _ -> Error (invalid "local policy requires the generated embedded workspace")
+      let is_embedded_workspace (workspace : Config.Workspace.t) =
+        String.equal workspace.id "embedded.workspace"
+      in
+      if List.count config.workspaces ~f:is_embedded_workspace = 1
+      then Ok ()
+      else Error (invalid "local policy requires the generated embedded workspace")
     in
     let%bind permission_profiles, prompts =
       match t.permission_profile with
@@ -2810,7 +3060,30 @@ module Embedded_local = struct
       | Some profile ->
         (match config.permission_profiles with
          | [ original ] when String.equal original.id prompt.permission_profile ->
-           Ok ([ profile ], [ { prompt with permission_profile = profile.id } ])
+           let uses_original (prompt : Config.Prompt.t) =
+             String.equal prompt.permission_profile original.id
+           in
+           let%map profiles =
+             if not (List.exists catalog_prompts ~f:uses_original)
+             then Ok [ profile ]
+             else if String.equal profile.id original.id
+             then
+               Error
+                 (invalid
+                    (sprintf
+                       "Local Developer policy overrides permission profile %s, which is \
+                        used by the local catalog. Give the policy profile a distinct \
+                        ID."
+                       original.id))
+             else Ok [ original; profile ]
+           in
+           let prompts =
+             List.map config.prompts ~f:(fun prompt ->
+               if is_embedded_prompt prompt
+               then { prompt with permission_profile = profile.id }
+               else prompt)
+           in
+           profiles, prompts
          | _ -> Error (invalid "local policy conflicts with the embedded profile"))
     in
     let%bind () =

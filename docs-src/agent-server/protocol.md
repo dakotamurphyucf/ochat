@@ -43,6 +43,38 @@ provides complete offline setup, commands and expected results. The
 shows how exact editor revisions, Developer Check/Fixture/Live, REPL actions
 and trace pages compose without treating source identity as authority.
 
+### Attach to an observed retained session
+
+For reopening a selected durable session, negotiate
+`sessions.attach_observed_lifecycle.v1` and `sessions.bounded_history.v1` on
+the same physical connection. Read `session.get` for the current lifecycle
+observation, then submit `session.attach_observed` with that host-qualified
+observation, `read_only` or `read_write`, a history budget and an original
+idempotency key. A guarded client reports unavailable if either feature is absent.
+
+The host checks mode authorization and visibility before comparing the observed
+incarnation. It compares the generation and lifecycle revision under the session's
+reservation before attachment. For an indexed session, it checks eligibility and
+then reads the locked durable journal before recovery. A refreshed observation can
+follow a committed generation even if the cached metadata still trails the journal.
+The observed session revision is a lower bound on the state before the attach.
+Ordinary appends can advance it. The attachment's own revision does not satisfy
+that bound.
+An archived or explicitly gated session needs its separate lifecycle action.
+Visibility for an authorized receipt uses the immutable creator from the healthy
+durable index. The cold guard reads committed journal state without repairs or
+archive validation. Ordinary recovery handles those operations after admission.
+
+A successful reply contains one bounded snapshot, its current lifecycle
+observation and a nonowner attachment. No owner lease or reclaim credential is
+issued. The typed client validates the reply against the selected host, session,
+mode, generation, lifecycle revision and minimum session revision. An original-key retry on the same
+owning connection returns the same attachment while it is still present. A caller
+on a replacement connection can use `command.receipt` to inspect the prior outcome
+under its granted scope. Opening a new subscription requires a fresh observation
+and a new key. Closing the client releases its attachment while host-owned work
+continues independently.
+
 ## Method reference
 
 Methods below use typed `Command` and `Method_result` variants in the
@@ -73,8 +105,13 @@ epoch is published.
 Recovery methods require their feature to be selected during initialization.
 Use `recovery.windows` for capture and lineage, `recovery.history_query` for
 list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
-`recovery.rollover_control` for status and requests, and
-`recovery.note_share_control` for source-owner note grants.
+`recovery.rollover_control` for status and existing checkpoint requests,
+and `recovery.checkpoint_rollover` for an explicit canonical checkpoint and
+cut. Select `recovery.context_facts` for authorized window counts and committed
+checkpoint targets. Select `recovery.note_share_control` for source-owner note
+grants, `recovery.note_share_delivery` for explicit reference delivery and
+listing, and `recovery.note_shared_read` to read a share for the attached
+recipient.
 [Window and history operations](operations.md#local-recovery-windows) ·
 [Rollover requests](../development/operator-recovery-rollover.md) ·
 [Sharing a note](../development/recovery-note-shares.md)
@@ -84,11 +121,11 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `protocol.initialize` | `Initialize.Request` | Authentication only | Negotiate protocol; must precede other methods. |
 | `command.receipt` | `Command_receipt.Request` | Original request authorization plus current session visibility | Read-only bounded committed summary or unresolved/unavailable status; never retries execution. |
 | `provider.setup` | `Provider_operator.Setup_request` | `provider.manage` | Explicit create-only trusted host bootstrap; returns host incarnation, never a credential. |
-| `provider.status` | `Provider_operator.Status_request` | `provider.view` plus profile policy | Bounded authorized nonsecret profiles, owner flows and current selection/CAS revision. |
-| `provider.login.begin` | `Provider_operator.Login_request` | `provider.manage` plus profile policy | Explicit browser/device acquisition; receipt contains only a host-qualified flow reference. |
+| `provider.status` | `Provider_operator.Status_request` or `Provider_operator.Observed_request.Status` | `provider.view` plus profile policy | Bounded authorized profiles, owner flows and current selection revision. Explicit negotiated status adds current actions and credential anchors. |
+| `provider.login.begin` | `Provider_operator.Login_request` or `Provider_operator.Observed_request.Login` | `provider.manage` plus profile policy | Explicit browser/device acquisition with a host-qualified flow receipt. An observed request atomically compares the reviewed credential before admitting a candidate. |
 | `provider.login.challenge` | `Provider_operator.Challenge_request` | `provider.manage` plus exact live flow ownership | Owner-private authorized transport result; no receipt, event, history or audit payload. |
 | `provider.login.cancel` | `Provider_operator.Cancel_request` | `provider.manage` plus flow ownership | Cancel/join only the original owned flow; preserve a working login. |
-| `provider.logout` | `Provider_operator.Logout_request` | `provider.manage` plus profile policy | Local disable epoch first, then bounded drain and owned cleanup; no provider revocation claim. |
+| `provider.logout` | `Provider_operator.Logout_request` or `Provider_operator.Observed_request.Logout` | `provider.manage` plus profile policy | Local disable followed by bounded drain and owned cleanup. An observed request atomically compares the reviewed credential before disabling it. |
 | `provider.select` | `Provider_operator.Select_request` | `provider.select` plus profile policy | Selection revision CAS changes future default captures. Existing targets/plans remain pinned. |
 | `provider.configure_environment` | `Provider_operator.Environment_request` | `provider.manage` plus profile policy | Enroll a predeclared host source ID; no arbitrary environment name, key or path. |
 | `protocol.ping` | `Ping.Request` | Authentication only | Ping response; not proof of a model completing work. |
@@ -124,28 +161,42 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.query` | `Recovery_history_request` | `session.transcript.read` and current source visibility | List or search authorized items in a selected window with bounded results. |
 | `session.recovery.read_text` | `Recovery_text_range` | `session.transcript.read` and current source visibility | Read a bounded UTF-8 range from the exact cited text part. |
 | `session.recovery.read_asset` | `Recovery_asset_read` | `session.transcript.read` and current source visibility | Read a bounded chunk of a retained original image or document. |
+| `session.recovery.context_facts` | `Recovery_context_facts` | `session.transcript.read` and current session visibility | Read current and previous window facts for the exact generation, with the last committed cut and any verified checkpoint target. |
 | `session.recovery.status` | `Recovery_rollover_control.Inspect` | `session.transcript.read` and session visibility | Inspect the current window, capacity evidence, offered actions and transition receipt. |
+| `session.recovery.checkpoint_and_rollover` | `Recovery_rollover_control.Checkpoint_request` | `session.message.send`, transcript visibility and current owner writer | Checkpoint and seal the exact quiescent durable cut without note selections or an automatic capacity policy. Retry with the original cut and key. |
 | `session.recovery.rollover` | `Recovery_rollover_control.Request` | `session.message.send`, transcript visibility and current writer | Submit or retry against an expected window and revision. Forcing a rollover also requires configuration administration. |
 | `session.recovery.followup` | `Recovery_followup` | `session.message.send`, transcript visibility and current owner writer | Inspect the successor phase or apply an action at the exact current window and revision. Negotiate `recovery.followup_control`. |
+| `session.recovery.notes.list_owned` | `Recovery_note_read.Request.List` | Current attachment and `session.transcript.read` | List the selected session’s private note metadata and catalog revision. |
+| `session.recovery.notes.read_owned` | `Recovery_note_read.Request.Read` | Current attachment and `session.transcript.read` | Explicitly open one current note by ID and revision. |
 | `session.recovery.notes.inspect` | `Recovery_note_share_control.Request` | `grant.manage` and `session.transcript.read`, source owner writer | Read revision metadata for grant management or an exact note path. |
 | `session.recovery.notes.share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Grant one recipient access to a specific note revision until the supplied expiry. |
+| `session.recovery.notes.observe_recipient` | `Recovery_note_delivery_control.Request` | Source owner with transcript and grant-management scopes | Observe the intended recipient incarnation for explicit delivery. |
+| `session.recovery.notes.share_and_deliver` | `Recovery_note_delivery_control.Request` | Same source owner and scopes as recipient observation | Share one exact note revision and deliver an opaque reference. |
+| `session.recovery.notes.list_issued` | `Recovery_note_delivery_control.Request` | Same source owner and scopes as recipient observation | List the source’s issued references and their status. |
+| `session.recovery.notes.list_received` | `Recovery_note_delivery_control.Request` | Current recipient attachment and `session.transcript.read` | List the recipient’s current delivered references without note text. |
+| `session.recovery.notes.read_shared` | `Recovery_note_shared_read.Request` | `session.transcript.read` and the exact current recipient attachment | Reveal the bounded plain text of one authorized exact share. |
 | `session.recovery.notes.revoke_share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Revoke the specified grant and return its receipt. |
 | `session.configuration_get` | `Session_configuration.Get_request` | `session.transcript.read` | Safe selected/captured configuration and independent configuration revision; profile identity requires `diagnostics.read`. |
+| `session.configuration_options` | `Session_configuration_options.Request` | `session.transcript.read`, current visible attachment | Optional negotiated read of exact generation and configuration revision. Editable choices require a current writer and `session.message.send`. |
 | `session.configuration_update` | `Session_configuration.Update_request` | `session.message.send`; profile patches also require `provider.select` | Writable attachment, expected generation/configuration revision and nonempty model/profile/settings patch; next root capture selection. |
 | `session.instructions_get` | `Instruction_control.Request.Inspect` | `session.transcript.read` plus current session/root visibility | Selected safe root/member/digest identities and available actions; no bodies or execution activation. |
 | `session.instructions_refresh` | `Instruction_control.Request.Refresh` | `session.transcript.read` plus current session/root visibility | Explicit root listing or discovery; never replaces selected bytes. |
 | `session.instructions_capture` | `Instruction_control.Request.Capture` | `session.transcript.read` plus current session/root visibility | Fresh manifest verification and comparison capture ID; no bodies or source capability. |
+| `session.instructions_preview` | `Instruction_control.Request.Preview` | Current connection attachment, session visibility and source-root read grants | Read one member of the exact capture after checking its digest and session generation. |
 | `session.instructions_activate` | `Instruction_control.Request.Activate` | `session.message.send` plus current session/root visibility | Connection-owned writable attachment, expected generation/selection revision and explicit key; durable selection receipt. |
 | `session.instructions_remove` | `Instruction_control.Request.Remove` | `session.message.send` plus current session visibility | Connection-owned writable attachment, expected generation/selection revision and explicit key; Clear/project/qualified-skill removal without source access. |
 | `session.inference_summary` | `Inference_query.Summary_request` | Authentication plus session visibility | Safe retained totals, coverage and host turns; not lifetime totals or pricing. |
 | `session.inference_observations` | `Inference_query.Request` | `session.transcript.read`; configuration and diagnostics also require `diagnostics.read` | Ordered, paginated retained attempts, with scoped disclosure. |
 | `session.attach` | `Session.Attach_request` | `session.transcript.read` plus requested mode | Attachment, replay decision, sequence and optional reclaim token. |
-| `session.detach` | `Session.Detach_request` | `session.transcript.read` | Detach supplied attachment; idempotent mutation acknowledgement. |
+| `session.attach_observed` | `Session_lifecycle.Observed_attach` | Current session visibility and `session.transcript.read`; write mode also requires `session.message.send` | Bounded nonowner attachment to a specific observed retained incarnation. |
+| `session.detach` | `Session.Detach_request` | `session.transcript.read` | Detach an attachment owned by this connection. A temporary lifecycle reservation returns a retryable conflict before recording a receipt. Retry on the same connection with the original key. A successful replay returns the original acknowledgement. |
 | `session.renew_owner` | `Session.Renew_owner_request` | `session.transcript.read` plus valid owner lease | Renew matching generation; owner lease and mutation result. |
 | `session.start` | `Session.Start_request` | `session.message.send` | Writable attachment; start or queue if permitted. |
 | `session.run.start` | `Run_start` | `session.message.send`, current original authentication and session visibility | Writable attachment; expected generation/session revision, explicit run mode and durable admission receipt. |
-| `session.runs` | `Run_query.Request` | Current transcript/security visibility and session visibility | Host-qualified, bounded page; original run principal or session administrator. |
-| `session.run` | `Run_query.Lookup_request` | Current transcript/security visibility and session visibility | Exact retained run lookup; hidden foreign or expired evidence is unavailable. |
+| `session.run.fresh_query` | `Fresh_run.Query` | `session.transcript.read`, current original creator | Read eligible authored worker offers under the current parent writer or reconcile the original key without a writer. |
+| `session.run.start_fresh` | `Fresh_run.Start_request` | `session.create`, `session.transcript.read`, and `session.message.send` on the original parent's current writer | Admits one authored startup in one linked fresh child and returns the original progress or Run receipt. |
+| `session.runs` | `Run_query.Request` | Current transcript/security visibility and session visibility | Host-qualified, bounded page for the original run principal or session administrator. A visible run may carry the current associated permission ID. |
+| `session.run` | `Run_query.Lookup_request` | Current transcript/security visibility and session visibility | Exact retained run lookup with the same projection as the page. Hidden foreign or expired evidence is unavailable. |
 | `session.update_metadata` | `Session_metadata.Request` | `session.message.send` | Writable attachment; expected metadata revision; rename and label patch. |
 | `session.update_organization` | `Session_organization.Request` | `session.message.send` and `organization.manage` | Current writable attachment; shared expected metadata revision; project set/clear and collection add/remove. |
 | `session.stop` | `Session.Stop_request` | `session.stop` | Writable attachment; graceful/cancel stop. |
@@ -162,8 +213,9 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.export` | `Session.Export_request` | `session.transcript.read` | Authorized attachment; format/revision/window, principal-bound blob. |
 | `session.reset` | `Session.Reset_request` | `session.own` | Writable attachment; required expected revision and explicit preservation flags. |
 | `session.rebuild` | `Session.Rebuild_request` | `session.own` | Writable attachment; expected revision, pinned/current-catalog choice. |
-| `session.upgrade_prompt` | `Session.Upgrade_prompt_request` | `session.own` | Writable attachment; expected revision, target revision, migration flag. |
+| `session.upgrade_prompt` | `Session.Upgrade_prompt_request` | `session.own` | Writable attachment; expected revision, target revision, migration flag and optional current-catalog guard. |
 | `session.delete` | `Session.Delete_request` | `session.delete` | Loaded active sessions require a writable attachment; retained archived/gated sessions use current management visibility. Expected revision, archive/remove policy; confirmation equals session ID. |
+| `session.retained_delete` | `Session_lifecycle.Retained_delete` | `session.delete` and current session visibility | Negotiated exact archive or remove of an eligible stopped retained incarnation without activating or attaching. |
 | `session.restore` | `Session_lifecycle.Request` | `session.delete` | Exact host/session, generation, canonical and lifecycle revision; restore to explicit resume admission without activation. |
 | `session.resume` | `Session_lifecycle.Request` | `session.message.send` | Same expected anchor; commit Automatic admission without starting a runtime or changing desired state. |
 | `permission.list` | `Permission.List_request` | `security.read` | Paged permission state. |
@@ -181,11 +233,12 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `ingress.submit` | `Ingress.Submit_request` | `ingress.submit` | Protocol 1.1; exact producer-bound registration; durable data acceptance acknowledgement. |
 | `authoring.capabilities` | Empty object | `authoring.core.v1` or `authoring.bundle.v1` selected | Typed selected-method/encoding/limit reply. |
 | `authoring.roots` | Empty object | `authoring.core.v1` plus installed native source policy | Typed authorized host-root catalog. |
+| `authoring.root.recovery` | `Authoring.Source_read.Root_recovery.Request` | `authoring.core.v1` and `authoring.root_recovery.v1` selected, with current access to the root | Echoes the connection-local root ID and returns an optional opaque continuity binding. |
 | `authoring.host.list` | `Authoring.Source_read.Host_list_request` | `authoring.core.v1` plus installed native source policy | Fresh authorized host member listing, not a context-pinned read. |
 | `authoring.host.read` | `Authoring.Source_read.Host_read_request` | `authoring.core.v1` plus installed native source policy | Fresh exact host read with source digest. |
 | `authoring.context.open` | `Authoring.Context.Open_request` | `authoring.core.v1` selected | Project or standalone document capture. |
 | `authoring.context.refresh` | `Authoring.Context.Refresh_request` | `authoring.core.v1` selected | Explicit recapture against context CAS. |
-| `authoring.context.close` | `Authoring.Context.Close_request` | `authoring.core.v1` selected | Close current context generation. |
+| `authoring.context.close` | `Authoring.Context.Close_request` | `authoring.core.v1` selected | Close the current generation and return its host, context ID and generation. |
 | `authoring.source.list` | `Authoring.Source_read.List_request` | `authoring.core.v1` selected | Captured context source inventory. |
 | `authoring.source.read` | `Authoring.Source_read.Read_request` | `authoring.core.v1` selected | Captured exact source read. |
 | `authoring.document.version` | `Authoring.Document.Version_request` | `authoring.core.v1` selected | Current source/context CAS version. |
@@ -193,10 +246,11 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `authoring.document.close` | `Authoring.Document.Close_request` | `authoring.core.v1` selected | Revert an overlay with retained editor revision. |
 | `authoring.analysis` | `Authoring.Analysis.Analyze.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Current project or selected ChatMD script analysis; Complete, Failed, or typed Unavailable result. |
 | `authoring.prefix` | `Authoring.Analysis.Prefix.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | The semantic service prepares current, source-bound provisional evidence for Project or selected ChatMD script input. Selected scripts echo the exact authored request while retaining the distinct compiled source/cursor internally. Edits reuse only previously captured imports until explicit analysis or recapture. |
-| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Bounded hover, completion, signature, syntax and source navigation over exact Complete, same-run Failed or Provisional evidence. |
+| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. `authored_type_at` additionally requires `authoring.authored_type_at.v1`. `check_configured_exports` additionally requires `authoring.configured_exports.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked navigation follows a declaration or its recorded uses. A first-use configured export query checks one admitted module against a current provisional prefix. |
 | `authoring.lexical` | `Authoring.Assistance.Lexical.Request` | `authoring.core.v1` and `authoring.lexical.v1` selected | Byte-exact ChatML or authored/effective ChatMD roles, open constructs, and scanned-prefix status, including malformed UTF-8 source bytes. |
 | `authoring.assistance` | `Authoring.Assistance.Assistance.Request` | `authoring.core.v1` and `authoring.assistance.v1` selected | Bounded local markup, reference, path, template and environment suggestions with exact authored replacements and explicit evidence. |
 | `authoring.bundle.begin` | `Authoring.Bundle.Begin.request` | `authoring.bundle.v1` selected; installed upload policy; with a parent, `authoring.core.v1` and current context authority | Qualified immutable manifest, optional physically checked parent and explicit begin idempotency. |
+| `authoring.bundle.read_begin` | `Authoring.Bundle.Begin.request` | Advertised with `authoring.bundle.v1`, current upload-write grant and optional parent receipt policy | Recover the original eligible Begin receipt by exact key, manifest and parent. Creates no stage and grants no current parent context. |
 | `authoring.bundle.chunk` | `Authoring.Bundle.Chunk.request` | `authoring.bundle.v1` selected; installed upload policy | Bounded exact binary member chunk with replay-safe offset. |
 | `authoring.bundle.commit` | `Authoring.Bundle.Commit.request` | `authoring.bundle.v1` selected; installed upload policy; with a persisted parent, `authoring.core.v1` and current context authority | Seal complete upload under explicit idempotency; acceptance may precede closure publication; terminal retries recheck the parent. |
 | `authoring.bundle.status` | `Authoring.Bundle.Status.request` | `authoring.bundle.v1` selected; installed upload policy | Principal-bound staging/validation/publication/retention state for a known upload ID. |
@@ -210,6 +264,17 @@ Entry request and a host ChatMD script's Library request are distinct configured
 selections. Analysis may return typed Unavailable when the selected source or
 environment is absent. Configure the actor's exact principal ID and
 authentication kind; feature negotiation does not grant source access.
+
+For draft recovery, obtain a root ID from `authoring.roots` on the current
+authenticated connection. If both required features in the method table were
+selected, send that ID as `root`. The reply echoes `root` and may include
+`binding`, a 64-character hexadecimal string. Compare bindings only for the
+same authenticated host and credential after re-admitting the root. A missing
+binding leaves continuity unverified. An unchanged binding corroborates the
+root across reconnect or daemon restart. This read leaves source and session
+state untouched. Fresh authorization still applies to each member read, and
+the server never accepts the binding as a grant.
+
 `server.authoring_upload_access` separately admits parentless durable bundle
 publication and rebind for exact authenticated principals. Clients select
 `authoring.bundle.v1`. An upload-only daemon does not advertise core or native
@@ -220,6 +285,67 @@ never imply native read. A parent-bearing begin additionally requires
 current actor/source authority. Its wire context label alone cannot attach a
 parent. A same-key terminal commit retry rechecks that persisted parent;
 refresh or revocation can deny the retry without changing the durable upload.
+
+### First-use configured module members
+
+After `authoring.prefix` returns provisional evidence for the current caret,
+send that evidence to `authoring.query` with `kind.kind` set to
+`check_configured_exports`. Set the query's source and byte offset to
+`Prefix.full_source` and `Prefix.cursor_byte`. For a selected ChatMD script
+these are the host's compiled source and byte position. The echoed authored
+request remains the evidence for the editor's own draft and caret.
+
+The host resolves the direct qualifier in the checked scope and checks the
+admitted module and its required dependencies without running them.
+`checked` returns a bounded page of public member names and signatures.
+`qualifier_unavailable`, `qualifier_shadowed` and `module_unchecked`
+distinguish unavailable scope or selection, a lexical binding and an
+unsuccessful module check. Current-source, authorization and resource
+failures use the ordinary authoring errors.
+
+### Checked type information in authored scripts
+
+Use `authoring.query` with `kind.kind` set to `authored_type_at`, the
+`certified` evidence from a current selected-script Complete analysis, and
+the admitted authored source and byte offset. The host checks the source
+against the selected script's input and projects the point through the same
+exact extraction map as authored navigation. An offset that splits a Unicode
+scalar or a CRLF is invalid.
+
+An exact point returns the ordinary `type_at` payload with the frozen ChatML
+type display, when a checked type exists. A valid authored point without a
+unique exact projection returns `no_exact_authored_point`. For example,
+external script tags and source regions that only have approximate attribution
+cannot provide a checked type. Use ordinary `type_at` on an admitted compiled
+source.
+
+### Checked binding navigation
+
+Use `authoring.query` with `kind.kind` set to `navigate` and the `certified`
+evidence from a current Complete analysis. Choose `kind.purpose` as
+`declaration` or `binding_references`. Set `kind.coordinates` to
+`compiled_source` for a captured ChatML point or `authored_document` for an
+authored byte point in an admitted selected-script input. The latter requires
+an exact point through the retained extraction map. Legacy `references` and
+`definitions` continue to describe facts at the supplied point.
+
+A declaration returns the checked binding's owned authored site. References
+return unique recorded uses in stable checker encounter order. Present the
+native range and its authored exact, approximate or external projection when
+supplied. An empty references page describes a resolved binding with no recorded
+uses. Separate statuses describe a missing or ambiguous binding, an unlocated
+binding, an unchecked source or an authored point with no exact projection.
+Configured module qualifiers identify a target module that several aliases can
+share. They report `unlocated_binding`. A checked imported member with a recorded
+symbol can resolve to its declaration independently of its qualifier.
+
+Continue references by copying the returned `next_cursor` into `kind.after`
+and repeating the same source, point, evidence, purpose and page size. Pages
+stay within the caller's checked closure and current source admission. The
+server signs the continuation for this authenticated request and revalidates
+the capture, selected script or Project, and authority on each page. An edit,
+changed snapshot or stale authority requires a fresh checked lookup. A result
+or cursor grants no source or edit access.
 
 Read-only attachments cannot authorize writer operations or permission answers.
 Ingress has separate authority: it needs its dedicated scope and matching
@@ -318,6 +444,24 @@ workspace request, liveness, persistence, start intent, optional profile/display
 name and labels. Daemon sessions select configured catalogs; local-path host
 options belong to embedded execution, not arbitrary remote filesystem access.
 
+To upgrade a stopped session while preserving its identity, generation and
+history, use `session.upgrade_prompt` with its current session revision and the
+target revision of its installed prompt definition. The session stays stopped.
+An omitted or false `require_current_catalog` retains the historical contract.
+That contract accepts an eligible immutable revision of the same definition.
+
+After negotiating `sessions.upgrade_prompt.current_catalog.v1`, a caller with
+`prompt.list` and `session.own` can set `require_current_catalog: true`. Use the
+exact available revision from `prompt.get` on the same initialized authority.
+The host compares it before preparation and again as the session actor admits the
+durable mutation. If the session revision or target changed, read and review
+them again. A nonretryable `migration_required` error with
+`data: {"reason":"moderator_replacement"}` is the guarded operation's exact
+request for moderator-replacement approval. Set `allow_migration: true` only
+after obtaining that approval for the same review. Check the original
+`command.receipt` after an interrupted outcome before submitting another
+upgrade.
+
 Create can return an attachment; otherwise attach explicitly. Keep session,
 attachment, operation, history, permission and blob IDs distinct. Never use IDs
 as paths. An attach response can report current state, replayed durable events or
@@ -342,6 +486,18 @@ Copy the current inspection's lifecycle expected anchor: `reference` contains
 entries also expose lifecycle revision and admission, so management clients do
 not have to activate a session to construct requests. An observation is data,
 not permission to execute.
+
+Clients that negotiate `sessions.retained_lifecycle.v1` can invoke
+`session.retained_delete` with that exact `expected` anchor, an `archive` or
+`remove` policy, the session ID as explicit `confirmation`, and the original
+`idempotency_key`. The target must still be stopped, indexed without a loaded
+actor, and archived or gated by `explicit_resume_required`. A changed anchor,
+loaded target or newly ineligible lifecycle calls for refreshing the selected
+session. Active sessions with automatic admission retain the existing writer
+path. The response is `Session_lifecycle.Result`, which preserves the original
+host-qualified outcome, including the action, disposition and resulting
+lifecycle revision. The desktop Session Library and Manage session can use this
+method without acquiring a writer or starting retained work.
 
 Restore changes an archived session to `active` with admission
 `explicit_resume_required`. It preserves retained work and starts none of it.
@@ -490,9 +646,23 @@ characters or `-_.:/`. Revision preconditions and idempotency solve different
 problems. Acknowledgement is not terminal model/tool completion, and durability
 depends on selected flush mode. No exactly-once external side-effect guarantee.
 
+## Read a session’s recovery notes
+
+Negotiate `recovery.note_read` and attach to the source session with transcript
+access. In the OCaml client, `Recovery_windows.Selected.Owned_notes.list` returns
+the current catalog revision and each note’s virtual path, exact revision, ID,
+and UTF-8 byte length. To open a note, pass its selection to `Owned_notes.read`.
+A read-only attachment can perform both operations.
+
+The host rechecks the original operator, attachment, session generation and
+current catalog or note revision before releasing a response. After a revision
+conflict, refresh the list and explicitly open the new revision. Reconnecting
+requires a fresh attachment. Opening another session’s shared note requires its
+separate grant.
+
 ## Explicit instruction selection
 
-The five `session.instructions_*` methods use the closed
+The `session.instructions_*` methods use the closed
 [`Instruction_control` request/result types](../../lib/agent_protocol/instruction_control.mli).
 Descriptors contain configured root labels, portable members and SHA-256 digests;
 they are comparison data, never host paths or permission proofs. Capture responses
@@ -501,10 +671,23 @@ any selected root is no longer readable. The ordinary `instruction_status`
 snapshot/event summary remains counts-only and retains its existing compatibility
 codec.
 
+To review a file before activation, call `session.instructions_preview` with the current
+session generation, your connection's attachment ID, the capture returned by
+`instructions_capture` (source manifest and capture ID), and one member from that
+manifest. The host checks current source access and reproduces the exact capture.
+A changed file requires a fresh review. The reply contains the member identity,
+capture ID and up to 256 KiB of exact UTF-8 file contents encoded in `contents_base64`.
+The typed client's `Instruction_controls.preview` validates and decodes the bytes.
+Preview leaves the session's instruction selection and tool permissions unchanged.
+
 Nullable fields must be present: use `attachment_id: null` for
 `session.instructions_get` without an attachment, `selection: null` for
 `session.instructions_refresh` root discovery, and `scope: null` in a project
 selection for the configured root scope. Omitting these keys is invalid.
+
+Skill discovery reports an oversized individual file alongside valid candidates
+when the scan has enough budget to finish. Exhausting the aggregate scan budget
+or losing access to the root fails the entire discovery.
 
 Activation/removal use `expected_generation`, `expected_revision` (canonical
 nonnegative decimal **string**, the selection receipt frontier), and caller-retained
@@ -655,6 +838,25 @@ configuration revision. A fresh command with stale generation/revision returns
 `conflict`. Profile patches require `provider.select` on fresh admission, replay
 and original receipt lookup; ordinary model/settings reads do not require broad
 diagnostics permission.
+
+With `sessions.configuration_options.v1` selected at Initialize,
+`session.configuration_options` checks the current physical attachment and the
+exact session generation and configuration revision. A changed basis returns
+`conflict`. The host offers only its declared model and reasoning combinations
+that pass the same provider policy, retained history check and preparation used
+by a configuration update. `choices: null` means there is no applicable
+declaration or the caller cannot edit configuration. `choices: []` means no
+declared combination currently passes preparation. Older peers still support the
+ordinary configuration view.
+
+The optional provider readiness signal describes the exact selected binding. It
+requires `provider.view` and the host's provider status permission. Its values
+are `unknown`, `configured`, `action_required` and `unavailable`. It checks
+metadata only. A configured binding does not confirm that authentication or an
+inference request would succeed. The response carries no profile/account
+identity, endpoint, credential or provider diagnostic. For a save, construct the
+patch from a returned option and use the existing revisioned update and
+original-key receipt.
 
 The returned view separates selected intent from a root capture. `preparing`
 means resolution/preparation is in progress; `effective` identifies a currently
@@ -900,6 +1102,46 @@ new authority or itself finish the workflow. ChatML orchestration determines its
 subsequent run actions through the native run operations. Admission is not proof
 of successful completion; clients must inspect subsequent retained outcomes.
 
+### Manual authored Runs in a fresh child
+
+Negotiate `sessions.fresh_authored_runs.v1` on a configured authored runtime.
+`session.run.fresh_query` with `offers` enumerates the current parent's
+eligible, already installed authored workers. The request names the exact
+host-qualified parent and generation. The current writer must also be allowed
+to create a session and send messages. Offers identify the parent revision,
+declared worker, captured revision and digest, and one supported Run mode.
+The host keeps source bytes, paths and private capability pins inside its
+actual source lease. The offer is data and does not grant permission.
+
+Select one exact offer and generate an original request key. Preserve both
+before sending `session.run.start_fresh`. The intent binds the captured
+source, chosen mode and explicit `authored_start` input. It has no ordinary
+message text. Supply the current physical parent writer separately. The host
+rechecks its permission and exact source, reserves the child's identity
+durably, and publishes the reciprocal parent/child association. It then uses
+the child's own Run admission with that child's current expected revision.
+Once the child commits Run admission, an interrupted parent connection does
+not cancel the child's authorized startup. The parent keeps its own separate
+operation and Run state.
+
+The result is `admitted`, `partial`, `rejected`, or `uncertain`. A
+partial receipt distinguishes a reserved identity from a durably created
+and linked child. Only `run_admitted` supplies a positive original Run
+admission. Its eventual terminal evidence describes the same child and Run.
+A rejected request was refused before durable reservation. An uncertain
+request needs reconciliation. Reusing a key with another selection returns
+an idempotency conflict.
+
+After loss of the original reply, read `session.run.fresh_query` with
+`receipt` on a currently authenticated connection to the same host. Send
+only the original parent, key and intent digest. The host checks the original
+principal, current visibility, parent generation and pinned source revision,
+then reads its creation ledger and the child's original durable Run evidence.
+This query never attaches, recovers
+for execution, creates, or activates a child. An unavailable receipt is
+insufficient grounds to start again. The same key cannot create a different
+child or restart an uncertain earlier admission.
+
 ## Inspect and control persistent Goals
 
 After initializing a connection, check its advertised features. A host offering
@@ -944,6 +1186,48 @@ client.
 ChatMD authors can manage the same Goals from a moderator callback. See
 [selected native Goal tools](../guide/native-goal-metadata.md).
 
+### Supply input to a waiting Goal Run
+
+A current writer that also has transcript access can use Goal operator input
+after negotiating `sessions.goal_operator_input.v1`. The two operations use the
+same verified host, session and current writer attachment as the other Goal
+controls. A peer without this feature offers no operator input action. Legacy
+Goal Start, Hold, Resume and automatic wakes retain their existing behavior.
+
+| Method | Contract |
+| --- | --- |
+| `session.goal.input_query` | Read either an exact Goal's input offer or the current principal's receipt for an original, unchanged input intent. Neither query starts the runtime or changes the session. |
+| `session.goal.submit_input` | Admit one prepared plain-text input at the exact offered checkpoint. The host writes its canonical user item, owned Turn and checkpoint disposition together. |
+
+An offer carries the bounded authored reason and the exact host-qualified
+session, Goal, Run, installed source and moderator execution. It includes the
+observed durable event sequence and configuration, Goal catalog, Goal and Run
+revisions. Only a settled, enabled existing Goal with its exact pending operator
+checkpoint can offer this action. An automatic job, timer or subscription wait,
+a held Goal or a superseded checkpoint supplies no offer. This action continues
+the same Run through a new canonical user Turn. The authored callback has
+already committed its checkpoint when the host makes the offer.
+
+Create an immutable intent with `Goal_operator_input.Intent.create`. Keep its
+exact UTF-8 text, including whitespace, its offered selection and original
+idempotency key. The input is nonblank and at most 16 KiB. Retrying on a fresh
+attachment keeps the original intent. The host rejects reuse of its key with
+different bytes. It rechecks current authorization, the actual writer, source,
+checkpoint, settled work and current Goal policy at serialized admission.
+Existing inherited Turn accounting still applies.
+
+An admitted acknowledgement records the principal, key, exact intent digest,
+canonical history ID, operation ID and session revision. This proves admission
+only. Observe the Run and operation for execution progress or completion.
+A retained result describes the original successful write. A rejection is
+definitive before admission. An interrupted transport or uncertain
+acknowledgement leaves the original outcome unresolved. Use
+`Agent_client.Goal_controls.operator_input_receipt` after verified reconnect
+to recover the original operation without repeating it. The original receipt
+remains authoritative after another checkpoint or Turn under the same Run.
+A missing receipt leaves the original outcome unconfirmed. Refusal on a later
+attempt, including because authority was lost, does not settle the first attempt.
+
 ## Inspect and control recurring schedules
 
 A host advertising `sessions.recurrences` accepts four read methods on the
@@ -957,8 +1241,12 @@ current visibility, including separate access to the target.
 writer attachment before sending Create, Edit, Enable, Pause or Retire. Create
 leaves a schedule paused. On a lost reply, reconnect as the same principal and
 resubmit the original intent, revisions and key with a current writer attachment.
-The receipt acknowledges the definition change. See the [headless client
-example](recurring-automation.md#inspect-a-controller-from-a-headless-client)
+The receipt acknowledges the definition change. With
+`sessions.recurrence_acknowledgement` also negotiated, a response error can carry
+`data.reason = "recurrence_acknowledgement_unavailable"`. This means the host
+could not verify or disclose the original receipt after processing. Preserve
+the original intent even when the error is nonretryable. See the [headless
+client example](recurring-automation.md#inspect-a-controller-from-a-headless-client)
 for the typed OCaml interface.
 
 ## Retained run inspection
@@ -976,6 +1264,17 @@ A view contains the committed lifecycle, source generation/installation epoch,
 owned occurrence proofs, pending action intent and retained admission/terminal
 receipts when available. Receipt absence does not rewrite the committed lifecycle.
 An unavailable lookup is not evidence that the host terminated a run.
+
+A client can request `sessions.run_operator_input_checkpoint.v1` in Initialize.
+A selected connection can read a waiting Run with an `operator_input` occurrence
+containing the host-issued checkpoint ID and bounded authored reason. Existing
+Run scopes and visibility still apply. A client that does not select the feature
+receives `unavailable` for a lookup of that Run and its listing omits the affected
+row. Automatic waits keep their existing representation. Goal inspection still
+reports the associated Run as Waiting. Ordinary Goal Resume preserves the wait
+and supplies no operator input. On restart, the host preserves a passive wait
+only while the same Goal, source installation, completed callback, and fully
+settled owned work still prove it. Generation replacement retires the old wait.
 
 Result references retain exact operation history IDs or job generation/attempt,
 actual terminal outcome and artifact metadata. A failed first attempt can remain

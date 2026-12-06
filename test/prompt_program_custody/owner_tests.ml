@@ -13,6 +13,9 @@ let%test_module "actual prompt and retained-child custody owners" =
     module Protocol = Agent_protocol
     module Contract = Chatml.Chatml_compiler_contract
 
+    module Prompt_program_custody =
+      Prompt_program_custody_test_support.Prompt_program_custody
+
     let ok = function
       | Ok value -> value
       | Error _ -> failwith "valid owner operation rejected"

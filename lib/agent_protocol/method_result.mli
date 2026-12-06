@@ -59,6 +59,7 @@ module Attach : sig
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =
@@ -156,6 +157,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])
@@ -163,10 +165,15 @@ type t =
   | Recovery_history of (Recovery_history_page.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.Reply.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.Reply.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.Reply.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Response.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Result.t[@sexp.opaque])
@@ -175,6 +182,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary.t
   | Session_inference_observations of Inference_query.Response.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_detach of Mutation_result.t
   | Session_renew_owner of Session.Owner_lease.t * Mutation_result.t
   | Session_start of Session_mutation.t
@@ -196,6 +204,8 @@ type t =
   | Session_send_message of Send_message.t
   | Session_runs of Run_query.View.t Page.t
   | Session_run of Run_query.Outcome.t
+  | Session_run_fresh_query of (Fresh_run.Observation.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Outcome.t[@sexp.opaque])
   | Session_pending_inputs of Pending_query.View.t
   | Session_pending_input of Pending_query.Outcome.t
   | Session_cancel_pending_input of Pending_control.Result.t
@@ -209,6 +219,7 @@ type t =
   | Session_rebuild of Session_mutation.t
   | Session_upgrade_prompt of Session_mutation.t
   | Session_delete of Delete.t
+  | Session_retained_delete of Session_lifecycle.Result.t
   | Session_restore of Session_lifecycle.Result.t
   | Session_resume of Session_lifecycle.Result.t
   | Permission_list of Permission.t Page.t

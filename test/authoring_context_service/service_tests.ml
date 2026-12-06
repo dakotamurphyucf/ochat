@@ -726,6 +726,7 @@ let%test_unit "host root read is fresh while project context remains captured" =
                   ~enabled_features:
                     [ P.Authoring.Features.core
                     ; P.Authoring.Features.semantic
+                    ; P.Authoring.Features.binding_navigation
                     ; P.Authoring.Features.assistance
                     ]
                   ~server_id:host
@@ -1667,7 +1668,9 @@ let%test_unit "host root read is fresh while project context remains captured" =
                    && ((not !revoke_on_final_check) || !selection_calls = 1)
                  then
                    Some
-                     (if String.equal script_id "lib:t" then selected_second else selected)
+                     (match script_id with
+                      | "lib:t" | "external" -> selected_second
+                      | _ -> selected)
                  else None)
            in
            let selected_analyze_with_rows
@@ -1941,7 +1944,9 @@ let%test_unit "host root read is fresh while project context remains captured" =
              | Ok (Document_version version) -> version
              | Ok _ | Error _ -> failwith "editable ChatMD version missing"
            in
-           let valid_script_body = "let x = 1;; let main input = Task.pure(input)" in
+           let valid_script_body =
+             "let x = 1;; let main input = let echo = input in Task.pure(input)"
+           in
            let edited_body =
              String.substr_replace_all
                authored_document
@@ -1968,82 +1973,185 @@ let%test_unit "host root read is fresh while project context remains captured" =
              | Project _ -> failwith "edited ChatMD source missing"
            in
            assert (not (P.Authoring.Source.equal editable_source edited_source));
-           (match
-              S.Semantic.analyze
-                selected_analyze
-                ~actor
-                ~connection
-                (P.Authoring.Analysis.Analyze.Request.create
-                   ~context:(P.Authoring.Context.Expected.of_view edited_context)
-                   ~target:selected_target
-                 |> ok)
-            with
-            | Ok
-                (P.Authoring.Analysis.Analyze.Complete
-                   { capture; snapshot; validated_graph; _ }) ->
-              assert (
-                not
-                  (Chatml_source.Digest.equal
-                     (P.Authoring.Analysis.Capture.input_fingerprint capture)
-                     (P.Authoring.Analysis.Capture.input_fingerprint baseline_capture)));
-              let compiled_source =
-                match P.Authoring.Analysis.Capture.target capture with
-                | P.Authoring.Analysis.Target.Script_input stamp ->
-                  P.Authoring.Analysis.Target.selected_script_source stamp
-                | Project_input -> failwith "edited document lost selected source"
-              in
-              let offset =
-                String.substr_index_exn valid_script_body ~pattern:"Task.pure(input)"
-                + String.length "Task.pure("
-              in
-              let request =
-                Q.Request.create
-                  ~evidence:(Q.Certified { capture; snapshot; validated_graph })
-                  ~source:compiled_source
-                  ~byte_offset:offset
-                  ~kind:Q.References
-                  ~max_items:1
-                |> ok
-              in
-              (match S.Semantic.query selected_analyze ~actor ~connection request with
-               | Ok answer ->
-                 (match Q.payload answer with
-                  | Q.References_result
-                      (Q.Available { items = [ reference ]; truncated = false }) ->
-                    let site = Q.Item.reference_selection reference in
-                    let expected_authored_offset =
-                      String.substr_index_exn edited_body ~pattern:"Task.pure(input)"
-                      + String.length "Task.pure("
-                    in
-                    let native_range = P.Authoring.Analysis.Site.native site in
-                    assert (
-                      P.Authoring.Source.equal
-                        (P.Authoring.Analysis.Byte_range.source native_range)
-                        compiled_source);
-                    [%test_eq: int]
-                      (P.Authoring.Analysis.Byte_range.start_byte native_range)
-                      offset;
-                    [%test_eq: int]
-                      (P.Authoring.Analysis.Byte_range.end_byte native_range)
-                      (offset + String.length "input");
-                    (match P.Authoring.Analysis.Site.projection site with
-                     | Some (Authored_exact range) ->
-                       assert (
-                         P.Authoring.Source.equal
-                           (P.Authoring.Analysis.Byte_range.source range)
-                           edited_source);
-                       [%test_eq: int]
-                         (P.Authoring.Analysis.Byte_range.start_byte range)
-                         expected_authored_offset;
-                       [%test_eq: int]
-                         (P.Authoring.Analysis.Byte_range.end_byte range)
-                         (expected_authored_offset + String.length "input")
-                     | None | Some (External_origin _ | Approximate_declaration _) ->
-                       failwith "edited query lost exact authored selection")
-                  | _ -> failwith "edited query lost selected reference")
-               | Error error ->
-                 failwith (P.Error.code_to_string (S.Error.to_protocol error).code))
-            | Ok _ | Error _ -> failwith "edited selected body was not checked");
+           let continued_navigation =
+             match
+               S.Semantic.analyze
+                 selected_analyze
+                 ~actor
+                 ~connection
+                 (P.Authoring.Analysis.Analyze.Request.create
+                    ~context:(P.Authoring.Context.Expected.of_view edited_context)
+                    ~target:selected_target
+                  |> ok)
+             with
+             | Ok
+                 (P.Authoring.Analysis.Analyze.Complete
+                    { capture; snapshot; validated_graph; _ }) ->
+               assert (
+                 not
+                   (Chatml_source.Digest.equal
+                      (P.Authoring.Analysis.Capture.input_fingerprint capture)
+                      (P.Authoring.Analysis.Capture.input_fingerprint baseline_capture)));
+               let compiled_source =
+                 match P.Authoring.Analysis.Capture.target capture with
+                 | P.Authoring.Analysis.Target.Script_input stamp ->
+                   P.Authoring.Analysis.Target.selected_script_source stamp
+                 | Project_input -> failwith "edited document lost selected source"
+               in
+               let offset =
+                 String.substr_index_exn valid_script_body ~pattern:"Task.pure(input)"
+                 + String.length "Task.pure("
+               in
+               let request =
+                 Q.Request.create
+                   ~evidence:(Q.Certified { capture; snapshot; validated_graph })
+                   ~source:compiled_source
+                   ~byte_offset:offset
+                   ~kind:Q.References
+                   ~max_items:1
+                 |> ok
+               in
+               (match S.Semantic.query selected_analyze ~actor ~connection request with
+                | Ok answer ->
+                  (match Q.payload answer with
+                   | Q.References_result
+                       (Q.Available { items = [ reference ]; truncated = false }) ->
+                     let site = Q.Item.reference_selection reference in
+                     let expected_authored_offset =
+                       String.substr_index_exn edited_body ~pattern:"Task.pure(input)"
+                       + String.length "Task.pure("
+                     in
+                     let native_range = P.Authoring.Analysis.Site.native site in
+                     assert (
+                       P.Authoring.Source.equal
+                         (P.Authoring.Analysis.Byte_range.source native_range)
+                         compiled_source);
+                     [%test_eq: int]
+                       (P.Authoring.Analysis.Byte_range.start_byte native_range)
+                       offset;
+                     [%test_eq: int]
+                       (P.Authoring.Analysis.Byte_range.end_byte native_range)
+                       (offset + String.length "input");
+                     (match P.Authoring.Analysis.Site.projection site with
+                      | Some (Authored_exact range) ->
+                        assert (
+                          P.Authoring.Source.equal
+                            (P.Authoring.Analysis.Byte_range.source range)
+                            edited_source);
+                        [%test_eq: int]
+                          (P.Authoring.Analysis.Byte_range.start_byte range)
+                          expected_authored_offset;
+                        [%test_eq: int]
+                          (P.Authoring.Analysis.Byte_range.end_byte range)
+                          (expected_authored_offset + String.length "input")
+                      | None | Some (External_origin _ | Approximate_declaration _) ->
+                        failwith "edited query lost exact authored selection")
+                   | _ -> failwith "edited query lost selected reference")
+                | Error error ->
+                  failwith (P.Error.code_to_string (S.Error.to_protocol error).code));
+               let use =
+                 String.substr_index_exn edited_body ~pattern:"Task.pure(input)"
+                 + String.length "Task.pure("
+               in
+               let navigate ~purpose ~after ~source ~byte_offset =
+                 Q.Request.create
+                   ~evidence:(Q.Certified { capture; snapshot; validated_graph })
+                   ~source
+                   ~byte_offset
+                   ~kind:(Navigate { purpose; coordinates = Authored_document; after })
+                   ~max_items:1
+                 |> ok
+               in
+               let lookup request =
+                 S.Semantic.query selected_analyze ~actor ~connection request
+                 |> ok
+                 |> Q.payload
+               in
+               let exact_byte site =
+                 match P.Authoring.Analysis.Site.projection site with
+                 | Some (Authored_exact range) ->
+                   assert (
+                     P.Authoring.Source.equal
+                       edited_source
+                       (P.Authoring.Analysis.Byte_range.source range));
+                   P.Authoring.Analysis.Byte_range.start_byte range
+                 | None | Some (Approximate_declaration _ | External_origin _) ->
+                   failwith "expected an exact authored navigation site"
+               in
+               let declare =
+                 navigate
+                   ~purpose:Declaration
+                   ~after:None
+                   ~source:edited_source
+                   ~byte_offset:use
+               in
+               (match lookup declare with
+                | Navigation_result
+                    (Navigation_page { items = [ site ]; next_cursor = None }) ->
+                  [%test_eq: int]
+                    (exact_byte site)
+                    (String.substr_index_exn edited_body ~pattern:"main input"
+                     + String.length "main ")
+                | _ -> failwith "the authored use did not resolve to its declaration");
+               (match
+                  lookup
+                    (navigate
+                       ~purpose:Declaration
+                       ~after:None
+                       ~source:edited_source
+                       ~byte_offset:0)
+                with
+                | Navigation_result No_exact_document_point -> ()
+                | _ -> failwith "markup was accepted as a compiled token");
+               (match
+                  S.Semantic.query
+                    selected_analyze
+                    ~actor
+                    ~connection
+                    (navigate
+                       ~purpose:Declaration
+                       ~after:None
+                       ~source:editable_source
+                       ~byte_offset:0)
+                with
+                | Error S.Error.Stale_source -> ()
+                | _ -> failwith "foreign authored revision was admitted");
+               let references ~after ~byte_offset =
+                 navigate
+                   ~purpose:Binding_references
+                   ~after
+                   ~source:edited_source
+                   ~byte_offset
+               in
+               let next =
+                 match lookup (references ~after:None ~byte_offset:use) with
+                 | Navigation_result
+                     (Navigation_page { items = [ site ]; next_cursor = Some next }) ->
+                   [%test_eq: int]
+                     (exact_byte site)
+                     (String.substr_index_exn edited_body ~pattern:"echo = input"
+                      + String.length "echo = ");
+                   next
+                 | _ -> failwith "the first authored use did not yield continuation"
+               in
+               (match
+                  S.Semantic.query
+                    selected_analyze
+                    ~actor
+                    ~connection
+                    (references ~after:(Some next) ~byte_offset:(use + 1))
+                with
+                | Error S.Error.Invalid_request -> ()
+                | _ -> failwith "foreign point reused a signed navigation continuation");
+               let continued = references ~after:(Some next) ~byte_offset:use in
+               (match lookup continued with
+                | Navigation_result
+                    (Navigation_page { items = [ site ]; next_cursor = None }) ->
+                  [%test_eq: int] (exact_byte site) use
+                | _ -> failwith "the second authored use was lost");
+               continued
+             | Ok _ | Error _ -> failwith "edited selected body was not checked"
+           in
            let incomplete_script_body = "let x = 1;; let main input = Task.pure(inpu" in
            let incomplete_body =
              String.substr_replace_all
@@ -2065,6 +2173,11 @@ let%test_unit "host root read is fresh while project context remains captured" =
              | Ok _ | Error _ -> failwith "incomplete ChatMD replacement failed"
            in
            let incomplete_context = incomplete.P.Authoring.Document.Result.context in
+           (match
+              S.Semantic.query selected_analyze ~actor ~connection continued_navigation
+            with
+            | Error S.Error.Stale_context -> ()
+            | _ -> failwith "old navigation continuation survived the draft edit");
            let incomplete_source =
              match P.Authoring.Context.basis incomplete_context with
              | Document { source; _ } -> source
@@ -2471,8 +2584,16 @@ let%test_unit "host root read is fresh while project context remains captured" =
             | Ok
                 (P.Authoring.Analysis.Analyze.Unavailable
                    { reason = No_validated_project; _ }) -> ()
-            | Ok _ | Error _ ->
-              failwith "unavailable third project affected valid selected rows");
+            | Ok result ->
+              raise_s
+                [%sexp
+                  "unavailable third project returned an unexpected result"
+                , (result : P.Authoring.Analysis.Analyze.t)]
+            | Error error ->
+              raise_s
+                [%sexp
+                  "unavailable third project failed Analyze"
+                , (S.Error.to_protocol error : P.Error.t)]);
            (match
               call
                 (Context_close
@@ -2480,6 +2601,112 @@ let%test_unit "host root read is fresh while project context remains captured" =
             with
             | Ok (Context_close _) -> ()
             | Ok _ | Error _ -> failwith "imported ChatMD close failed");
+           (* The imported document's bounded read ledger belongs to its
+              existing three-script scenario. Start a separate host context
+              for repeated reads of the external declaration and its project. *)
+           Eio.Path.save
+             ~create:(`Exclusive 0o600)
+             Eio.Path.(directory / "external.chatmd")
+             {|<script id="external" language="chatml" kind="tool" src="second.chatml"
+                      project="./second.project.json" environment="other"/>|};
+           let external_expected =
+             match
+               call
+                 (Context_open
+                    (P.Authoring.Context.Open_request.create_host_document
+                       ~root
+                       ~member:"external.chatmd"
+                       ~default_environment:None
+                     |> ok))
+             with
+             | Ok (Context_open context) -> P.Authoring.Context.Expected.of_view context
+             | Ok _ | Error _ -> failwith "external ChatMD open failed"
+           in
+           let module A = P.Authoring.Analysis in
+           let external_request =
+             A.Analyze.Request.create
+               ~context:external_expected
+               ~target:(A.Target.selected_script "external" |> ok)
+             |> ok
+           in
+           let external_capture, external_snapshot, external_graph =
+             match
+               S.Semantic.analyze selected_analyze ~actor ~connection external_request
+             with
+             | Ok (A.Analyze.Complete { capture; snapshot; validated_graph; _ }) ->
+               capture, snapshot, validated_graph
+             | Ok result -> failwith (Sexp.to_string_hum (A.Analyze.sexp_of_t result))
+             | Error error ->
+               failwith (P.Error.code_to_string (S.Error.to_protocol error).code)
+           in
+           let external_source =
+             match A.Capture.target external_capture with
+             | Script_input target -> A.Target.selected_script_source target
+             | Project_input -> failwith "external capture lost its script target"
+           in
+           let declaration_start =
+             String.substr_index_exn second_body ~pattern:"main input"
+             + String.length "main "
+           in
+           let declaration_end = declaration_start + String.length "input" in
+           let body_digest =
+             Chatml_source.Digest.of_contents second_body ~checkpoint:ignore
+           in
+           let external_navigation =
+             Q.Request.create
+               ~evidence:
+                 (Q.Certified
+                    { capture = external_capture
+                    ; snapshot = external_snapshot
+                    ; validated_graph = external_graph
+                    })
+               ~source:external_source
+               ~byte_offset:
+                 (String.substr_index_exn second_body ~pattern:"Task.pure(input)"
+                  + String.length "Task.pure(")
+               ~kind:
+                 (Navigate
+                    { purpose = Declaration; coordinates = Compiled_source; after = None })
+               ~max_items:1
+             |> ok
+           in
+           (match
+              S.Semantic.query selected_analyze ~actor ~connection external_navigation
+              |> ok
+              |> Q.payload
+            with
+            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+              ->
+              let native = A.Site.native site in
+              let source = A.Byte_range.source native in
+              assert (P.Authoring.Source.equal source external_source);
+              [%test_eq: string]
+                (Chatml_source.Id.relative_path (P.Authoring.Source.id source))
+                "second.chatml";
+              assert (
+                Chatml_source.Digest.equal (P.Authoring.Source.digest source) body_digest);
+              [%test_eq: int * int]
+                (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+                (declaration_start, declaration_end);
+              (match A.Site.projection site with
+               | Some
+                   (External_origin
+                      { member; body_digest = actual_digest; start_byte; end_byte }) ->
+                 [%test_eq: string] member "second.chatml";
+                 assert (Chatml_source.Digest.equal actual_digest body_digest);
+                 [%test_eq: int * int]
+                   (start_byte, end_byte)
+                   (declaration_start, declaration_end)
+               | None | Some (Authored_exact _ | Approximate_declaration _) ->
+                 failwith "external declaration lost its original member provenance")
+            | _ -> failwith "external use did not resolve to exactly one declaration");
+           (match
+              call
+                (Context_close
+                   (P.Authoring.Context.Close_request.create ~expected:external_expected))
+            with
+            | Ok (Context_close _) -> ()
+            | Ok _ | Error _ -> failwith "external ChatMD close failed");
            let document =
              match
                call

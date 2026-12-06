@@ -76,6 +76,7 @@ type t =
   ; socket_actors : Actor.t Queue.t
   ; entered : unit Eio.Promise.t
   ; release : unit Eio.Promise.u
+  ; next_poll : unit Eio.Promise.t option ref
   ; now : P.Timestamp.t ref
   ; expires_at : P.Timestamp.t
   ; exited : int ref
@@ -108,22 +109,25 @@ let decode command json =
     Error (P.Error.invalid_request "expected route response")
 ;;
 
-let initialize client =
+let initialization ~features =
   let implementation =
     P.Initialize.Implementation.create ~name:"provider-route" ~version:"1" |> ok
   in
-  let request =
-    P.Initialize.Request.create
-      ~implementation
-      ~protocol_min:P.Version.current
-      ~protocol_max:P.Version.current
-      ~features:[]
-      ~event_encodings:[ Json ]
-      ~max_inbound_event_bytes:1048576
-      ()
-    |> ok
-  in
-  ignore (Client.request client (Protocol_initialize request) |> ok : P.Public.Result.t)
+  P.Initialize.Request.create
+    ~implementation
+    ~protocol_min:P.Version.current
+    ~protocol_max:P.Version.current
+    ~features
+    ~event_encodings:[ Json ]
+    ~max_inbound_event_bytes:1048576
+    ()
+  |> ok
+;;
+
+let initialize client =
+  ignore
+    (Client.request client (Protocol_initialize (initialization ~features:[])) |> ok
+     : P.Public.Result.t)
 ;;
 
 let stream_client ~clock ~input ~output ~close =
@@ -257,6 +261,22 @@ let await_poll t =
 
 let release_poll t = Eio.Promise.resolve t.release ()
 
+let hold_next_poll t =
+  let gate, resolver = Eio.Promise.create () in
+  assert (Option.is_none !(t.next_poll));
+  t.next_poll := Some gate;
+  fun () -> Eio.Promise.resolve resolver ()
+;;
+
+let hold_logout_drain t =
+  Private_storage.Lock.acquire
+    t.directory
+    (Private_storage.Name.create "route-binding-G.lock" |> storage)
+    ~sw:t.sw
+    ~mode:Shared
+  |> storage
+;;
+
 let hold_owner_records t =
   Private_storage.Lock.acquire
     t.directory
@@ -340,7 +360,7 @@ let wait_terminal t client flow =
     loop ())
 ;;
 
-let synthetic_tokens env =
+let synthetic_tokens env ~account =
   let number n = `Number (Int64.to_string n) in
   let now = Eio.Time.now (Eio.Stdenv.clock env) |> Int64.of_float in
   let jwt audience =
@@ -360,7 +380,7 @@ let synthetic_tokens env =
             ; "iat", number now
             ; "exp", number Int64.(now + 3600L)
             ; ( "https://api.openai.com/auth"
-              , `Object [ "chatgpt_account_id", `String "route-account" ] )
+              , `Object [ "chatgpt_account_id", `String account ] )
             ])
     ^ ".synthetic"
   in
@@ -375,7 +395,7 @@ let synthetic_tokens env =
         ])
 ;;
 
-let with_fixture ?flow_seconds route f =
+let with_fixture ?flow_seconds ?replacement_account route f =
   Eio_main.run (fun env ->
     Mirage_crypto_rng_unix.use_default ();
     let root = Support.temporary_root env in
@@ -425,15 +445,16 @@ let with_fixture ?flow_seconds route f =
               set_time
                 (clock_start +. Float.of_int (DTO.Limits.max_flow_seconds limits) +. 1.)
             in
+            let original_account = "route-account" in
+            let expected_account =
+              if Option.is_some replacement_account then None else Some original_account
+            in
             let policy =
-              O.Policy.direct_codex
-                ~expected_account:(Some "route-account")
-                ~callback_port:1455
-                ()
-              |> oauth
+              O.Policy.direct_codex ~expected_account ~callback_port:1455 () |> oauth
             in
             let entered, enter = Eio.Promise.create () in
             let released, release = Eio.Promise.create () in
+            let next_poll = ref None in
             let exited = ref 0
             and exchanges = ref 0
             and starts = ref 0 in
@@ -454,6 +475,9 @@ let with_fixture ?flow_seconds route f =
                        ~finally:(fun () -> incr exited)
                        ~f:(fun () ->
                          Eio.Promise.await released;
+                         let gate = !next_poll in
+                         next_poll := None;
+                         Option.iter gate ~f:Eio.Promise.await;
                          Ok
                            ( 200
                            , Jsonaf.to_string
@@ -469,7 +493,12 @@ let with_fixture ?flow_seconds route f =
                    | Token ->
                      on_possible_submission ();
                      incr exchanges;
-                     Ok (200, synthetic_tokens host_env))
+                     let account =
+                       if !exchanges = 1
+                       then original_account
+                       else Option.value replacement_account ~default:original_account
+                     in
+                     Ok (200, synthetic_tokens host_env ~account))
             in
             Exn.protect
               ~finally:(fun () -> O.Transport.close transport)
@@ -494,7 +523,7 @@ let with_fixture ?flow_seconds route f =
                     ~issuer:(O.Policy.issuer policy)
                     ~client_registration:(O.Policy.client_registration policy)
                     ~resource:(O.Policy.resource policy)
-                    ~account:(Some "route-account")
+                    ~account:expected_account
                     ~required_scopes:[ "openid"; "profile"; "email"; "offline_access" ]
                   |> model
                 in
@@ -505,12 +534,12 @@ let with_fixture ?flow_seconds route f =
                     ~revision:(DTO.Revision.of_string "route-config" |> ok)
                     ~authentication:Direct_codex
                     ~expectation
-                    ~expected_account:(Some "route-account")
+                    ~expected_account
                     ~mapping:(fun identity ->
                       let route =
                         Openai.Responses_driver.Profile.create
                           ~id:"direct"
-                          ~account:(Some "route-account")
+                          ~account:(M.Identity.account identity)
                           ~endpoint:"https://chatgpt.com/backend-api/codex/responses"
                           ~capabilities:
                             (Openai.Responses_driver.Capability.create
@@ -592,6 +621,7 @@ let with_fixture ?flow_seconds route f =
                          (B.OAuth.create
                             ~lease:(Provider_oauth_registry.lease oauth)
                             ~renewal:(Provider_oauth_registry.renewal oauth)))
+                    ~login_modes:(fun _ -> [ DTO.Login_mode.Device ])
                     ~start_login:(fun ~sw ~template:_ ~mode ->
                       incr starts;
                       match mode with
@@ -618,7 +648,9 @@ let with_fixture ?flow_seconds route f =
                     ~authorize_status:(fun _ -> true)
                     ~new_operation:(fun () -> id (next ()))
                     ~new_revision:(fun () -> DTO.Revision.of_string (next ()) |> ok)
-                    ~maximum_wait:(Time_ns.Span.of_sec 1.)
+                    ~maximum_wait:
+                      (Time_ns.Span.of_sec
+                         (if Option.is_some replacement_account then 5. else 1.))
                     ~limits
                     ~inference_limits:Inference_runtime.Limits.default
                     ~transport_policy:Http_sse
@@ -763,6 +795,7 @@ let with_fixture ?flow_seconds route f =
                       ; socket_actors
                       ; entered
                       ; release
+                      ; next_poll
                       ; now
                       ; expires_at
                       ; exited

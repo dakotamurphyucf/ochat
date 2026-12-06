@@ -11,30 +11,58 @@ module Close_state = struct
     | Closed
 end
 
+type observed_dispatch =
+  actor:Operator_authorization.t
+  -> admit:(unit -> bool)
+  -> DTO.Observed_request.t
+  -> (P.Method_result.t, DTO.Error.t) Result.t
+
 type t =
   { dispatch :
       actor:Operator_authorization.t
       -> P.Command.t
       -> (P.Method_result.t, DTO.Error.t) Result.t
+  ; observed_dispatch : observed_dispatch option
   ; receipt :
       actor:Operator_authorization.t
       -> P.Command.t
       -> (P.Command_receipt.t, DTO.Error.t) Result.t
+  ; authorize_readiness : actor:Operator_authorization.t -> profile:string -> bool
   ; current_model_bridge : unit -> (Bridge.t, DTO.Error.t) Result.t
   ; close : unit -> unit
   ; close_state : Close_state.t Atomic.t
   ; close_mutex : Eio.Mutex.t
   }
 
-let create ~dispatch ~receipt ~current_model_bridge ~close =
+let create_port
+      ~dispatch
+      ~observed_dispatch
+      ~receipt
+      ~current_model_bridge
+      ~authorize_readiness
+      ~close
+  =
   { dispatch
+  ; observed_dispatch
   ; receipt
   ; current_model_bridge
+  ; authorize_readiness
   ; close
   ; close_state = Atomic.make Close_state.Open
   ; close_mutex = Eio.Mutex.create ()
   }
 ;;
+
+let create =
+  create_port ~observed_dispatch:None ~authorize_readiness:(fun ~actor:_ ~profile:_ ->
+    false)
+;;
+
+let create_with_observed ~observed_dispatch =
+  create_port ~observed_dispatch:(Some observed_dispatch)
+;;
+
+let supports_observed t = Option.is_some t.observed_dispatch
 
 let admission_open t =
   match Atomic.get t.close_state with
@@ -44,7 +72,7 @@ let admission_open t =
 
 type factory = sw:Eio.Switch.t -> server_id:P.Id.Server.t -> (t, P.Error.t) Result.t
 
-let protocol_error provider_error =
+let ordinary_protocol_error provider_error =
   let code =
     match provider_error with
     | DTO.Error.Unsupported -> P.Error.Method_not_found
@@ -53,6 +81,7 @@ let protocol_error provider_error =
     | Store_unavailable -> Persistence_error
     | Submission_uncertain | Flow_interrupted -> Interrupted
     | Missing_profile -> Invalid_request
+    | Observation_changed -> Conflict
     | Closed -> Server_shutting_down
     | Invalid_request -> Invalid_request
     | Flow_expired | Challenge_unavailable | Network -> Invalid_state
@@ -63,6 +92,11 @@ let protocol_error provider_error =
     ~retryable:(DTO.Error.equal provider_error Busy)
     ~data:(`Object [ "provider_error", DTO.Error.to_json provider_error ])
     ()
+;;
+
+let protocol_error = function
+  | DTO.Error.Observation_changed -> DTO.Observation.changed_error
+  | error -> ordinary_protocol_error error
 ;;
 
 let model_unavailable () =
@@ -132,6 +166,53 @@ module Model_selection = struct
   ;;
 end
 
+let configuration_readiness t ~actor target =
+  let module Options = P.Session_configuration_options in
+  let principal = Operator_authorization.principal actor in
+  let authorize_owner profile = t.authorize_readiness ~actor ~profile in
+  let principal_id = P.Id.Principal.to_string principal.id in
+  let observe bridge =
+    match
+      Bridge.metadata_readiness bridge ~principal:principal_id ~authorize_owner target
+    with
+    | Ok Configured -> Options.Configured
+    | Ok Unavailable -> Unavailable
+    | Ok Action_required -> Action_required
+    | Error _ -> Unknown
+  in
+  let current () =
+    admission_open t
+    && Operator_authorization.is_current actor
+    && P.Principal.has_scope principal Provider_view
+  in
+  let unknown = Options.Unknown, fun () -> true in
+  if not (current ())
+  then unknown
+  else (
+    match t.current_model_bridge () with
+    | Error _ -> unknown
+    | Ok bridge ->
+      (match
+         Bridge.synchronize_readiness
+           bridge
+           ~principal:principal_id
+           ~authorize_owner
+           target
+       with
+       | Error _ -> unknown
+       | Ok () ->
+         let readiness = observe bridge in
+         let recheck () =
+           current ()
+           &&
+           match t.current_model_bridge () with
+           | Ok latest when phys_equal latest bridge ->
+             Options.equal_readiness readiness (observe bridge)
+           | Ok _ | Error _ -> false
+         in
+         readiness, recheck))
+;;
+
 let select_model t ~actor ~target =
   if not (admission_open t)
   then Error (protocol_error Closed)
@@ -164,6 +245,17 @@ let dispatch t ~actor command =
   | Some t -> t.dispatch ~actor command |> Result.map_error ~f:protocol_error
 ;;
 
+let dispatch_observed t ~actor ~admit request =
+  match t with
+  | None -> Error (protocol_error Unsupported)
+  | Some t when not (admission_open t) -> Error (protocol_error Closed)
+  | Some _ when not (admit () && Operator_authorization.is_current actor) ->
+    Error (protocol_error Denied)
+  | Some { observed_dispatch = None; _ } -> Error (protocol_error Unsupported)
+  | Some { observed_dispatch = Some dispatch; _ } ->
+    dispatch ~actor ~admit request |> Result.map_error ~f:protocol_error
+;;
+
 let receipt t ~actor command =
   match t with
   | None -> Error (protocol_error Unsupported)
@@ -194,6 +286,7 @@ let is_provider_command = function
   | Provider_login_cancel _
   | Provider_logout _
   | Provider_select _
-  | Provider_configure_environment _ -> true
+  | Provider_configure_environment _
+  | Provider_observed _ -> true
   | _ -> false
 ;;

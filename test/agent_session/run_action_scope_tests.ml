@@ -353,3 +353,36 @@ let%expect_test "immediate work basis advances only once after acknowledgement" 
   [%expect
     {| no speculative advance; one acknowledged step; stale/closed reject; staged selection unchanged |}]
 ;;
+
+let%test_unit
+    "operator input checkpoint is issued only by its actual callback staging owner"
+  =
+  let reason = P.Goal_text.Reason.of_string "Choose the next release" |> get in
+  let no_owner = Chat_response.Run_operations.dynamic_handlers (fun () -> None) in
+  assert (Result.is_error (no_owner.stage_operator_input reason));
+  let owner = service () in
+  Exn.protect
+    ~finally:(fun () -> A.Run_action_service.close owner)
+    ~f:(fun () ->
+      let transaction = A.Run_action_service.transaction owner in
+      let ticket = transaction.handlers.stage_operator_input reason |> string_get in
+      match transaction.prepare [ ticket ] |> string_get with
+      | Some (Wait wake) ->
+        let checkpoint = P.Run_wake.operator_input wake |> Option.value_exn in
+        assert (P.Goal_text.Reason.equal reason checkpoint.reason);
+        assert (
+          P.Id.Moderator_execution.equal
+            checkpoint.checkpoint
+            (A.Run_action_service.scope owner |> A.Run_scope.execution_id));
+        assert (P.Id.Run.equal wake.run_id run.id);
+        assert (P.Run_source.equal wake.source run.source);
+        let other = service () in
+        Exn.protect
+          ~finally:(fun () -> A.Run_action_service.close other)
+          ~f:(fun () ->
+            let other_transaction = A.Run_action_service.transaction other in
+            assert (Result.is_error (other_transaction.handlers.stage (Wait wake))));
+        assert (
+          P.Run_wake.equal wake (P.Run_wake.to_json wake |> P.Run_wake.of_json |> get))
+      | Some (Continue | Finish _) | None -> failwith "missing scoped checkpoint")
+;;

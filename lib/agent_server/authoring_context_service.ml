@@ -73,6 +73,7 @@ let check_historical_origin t ~actor origin ~checkpoint =
 ;;
 
 let handle_core = Authoring_context_methods.handle_core
+let handle_root_recovery = Authoring_context_methods_source.handle_root_recovery
 let handle_bundle = Authoring_context_bundle_service.handle_bundle
 
 let handle_capabilities t ~actor ~connection ~make =

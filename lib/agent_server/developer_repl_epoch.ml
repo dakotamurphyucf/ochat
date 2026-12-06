@@ -489,7 +489,7 @@ and instance_state =
   ; mutable keys : key_entry list
   ; mutable task_keys : P.Idempotency_key.t list
   ; mutable reset_keys : (P.Idempotency_key.t * Epoch.t * View.t) list
-  ; mutable close_keys : P.Idempotency_key.t list
+  ; mutable close_keys : close_receipt list
   ; mutable task_origins : task_origin list
   ; mutable task_ordinal : int
   ; mutable retained_bytes : int
@@ -503,7 +503,21 @@ and instance_state =
 
 and control_kind =
   | Reset_action
-  | Close_action
+  | Close_action of close_intent
+
+and close_intent =
+  | Whole_instance
+  | Observed_epoch of Epoch.t
+
+and close_disposition =
+  | Closed
+  | Wrong_epoch
+
+and close_receipt =
+  { key : P.Idempotency_key.t
+  ; intent : close_intent
+  ; disposition : close_disposition
+  }
 
 and control_outcome =
   | Reset_done of (View.t, P.Error.t) result
@@ -610,6 +624,10 @@ let check_host t =
 
 let find_instance t id =
   List.find t.instances ~f:(fun state -> Instance.equal state.id id)
+;;
+
+let find_close_key state key =
+  List.find state.close_keys ~f:(fun receipt -> P.Idempotency_key.equal receipt.key key)
 ;;
 
 let check_instance t (state : instance_state) ~actor =
@@ -1706,7 +1724,7 @@ let submit_with_request
         List.exists state.reset_keys ~f:(fun (prior, _, _) ->
           P.Idempotency_key.equal prior key)
         || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
-        || List.exists state.close_keys ~f:(P.Idempotency_key.equal key)
+        || Option.is_some (find_close_key state key)
       then Error (busy "developer REPL key used for another action")
       else if state.submission_count >= state.limits.max_submissions_per_epoch
       then Error (limit "developer REPL submission limit reached")
@@ -1734,7 +1752,7 @@ let submit_with_request
           when List.exists state.reset_keys ~f:(fun (prior, _, _) ->
                  P.Idempotency_key.equal prior key)
                || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
-               || List.exists state.close_keys ~f:(P.Idempotency_key.equal key) ->
+               || Option.is_some (find_close_key state key) ->
           Error (busy "developer REPL key used for another action")
         | None when state.submission_count >= state.limits.max_submissions_per_epoch ->
           Error (limit "developer REPL submission limit reached")
@@ -2356,7 +2374,7 @@ module Task_action = struct
           || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
           || List.exists state.reset_keys ~f:(fun (prior, _, _) ->
             P.Idempotency_key.equal prior key)
-          || List.exists state.close_keys ~f:(P.Idempotency_key.equal key)
+          || Option.is_some (find_close_key state key)
         then Error (busy "developer REPL key used for another action")
         else (
           Eio.Switch.check t.sw;
@@ -2569,6 +2587,13 @@ type control_admission =
   | Control_owner of control
   | Control_follower of control
 
+let equal_close_intent first second =
+  match first, second with
+  | Whole_instance, Whole_instance -> true
+  | Observed_epoch first, Observed_epoch second -> Epoch.equal first second
+  | Whole_instance, Observed_epoch _ | Observed_epoch _, Whole_instance -> false
+;;
+
 let begin_control state ~kind ~key =
   let create custody =
     let finished, finish = Eio.Promise.create () in
@@ -2583,8 +2608,9 @@ let begin_control state ~kind ~key =
   | Some current ->
     let same_kind =
       match current.kind, kind with
-      | Reset_action, Reset_action | Close_action, Close_action -> true
-      | Reset_action, Close_action | Close_action, Reset_action -> false
+      | Reset_action, Reset_action -> true
+      | Close_action first, Close_action second -> equal_close_intent first second
+      | Reset_action, Close_action _ | Close_action _, Reset_action -> false
     in
     if not (same_kind && P.Idempotency_key.equal current.key key)
     then Error (busy "developer REPL control action is active")
@@ -2616,21 +2642,49 @@ let reset_key_result state ~key ~expected_epoch =
     if
       List.exists state.keys ~f:(fun entry -> P.Idempotency_key.equal entry.key key)
       || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
-      || List.exists state.close_keys ~f:(P.Idempotency_key.equal key)
+      || Option.is_some (find_close_key state key)
     then Error (busy "developer REPL key used for another action")
     else Ok None
 ;;
 
-let close_key_result state ~key =
-  if List.exists state.close_keys ~f:(P.Idempotency_key.equal key)
-  then Ok true
-  else if
-    List.exists state.keys ~f:(fun entry -> P.Idempotency_key.equal entry.key key)
-    || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
-    || List.exists state.reset_keys ~f:(fun (prior, _, _) ->
-      P.Idempotency_key.equal prior key)
-  then Error (busy "developer REPL key used for another action")
-  else Ok false
+let close_key_result state ~key ~intent =
+  match find_close_key state key with
+  | Some receipt ->
+    if equal_close_intent receipt.intent intent
+    then Ok (Some receipt.disposition)
+    else Error (busy "developer REPL close key changed intent")
+  | None ->
+    if
+      List.exists state.keys ~f:(fun entry -> P.Idempotency_key.equal entry.key key)
+      || List.exists state.task_keys ~f:(P.Idempotency_key.equal key)
+      || List.exists state.reset_keys ~f:(fun (prior, _, _) ->
+        P.Idempotency_key.equal prior key)
+    then Error (busy "developer REPL key used for another action")
+    else Ok None
+;;
+
+let wrong_close_epoch = P.Developer_repl_wire.Observed_close_rejection.epoch_changed
+
+let close_disposition_result = function
+  | Closed -> Ok ()
+  | Wrong_epoch -> Error wrong_close_epoch
+;;
+
+let begin_close state ~intent ~key =
+  (* The epoch comparison and the control reservation run without suspension.
+     Reset uses the same reservation before cancelling or retiring anything. *)
+  match state.control, intent with
+  | None, Observed_epoch expected when not (Epoch.equal state.epoch expected) ->
+    (* Keep the last slot for a Close that can actually settle the instance. *)
+    if key_count state >= state.limits.max_keys_per_instance - 1
+    then Error (limit "developer REPL key ledger full")
+    else (
+      state.close_keys <- { key; intent; disposition = Wrong_epoch } :: state.close_keys;
+      Error wrong_close_epoch)
+  | Some _, _ | None, (Whole_instance | Observed_epoch _) ->
+    if key_count state >= state.limits.max_keys_per_instance
+    then Error (limit "developer REPL key ledger full")
+    else begin_control state ~kind:(Close_action intent) ~key
 ;;
 
 let join_active state =
@@ -2651,12 +2705,18 @@ let reset_and_wait_with_request t ~actor ~instance ~expected_epoch ~key ~request
   in
   let%bind () = check_instance t state ~actor in
   let%bind prior = reset_key_result state ~key ~expected_epoch in
+  let%bind prior =
+    match prior with
+    | Some _ -> Ok prior
+    | None ->
+      let%bind () = authorize_retirement t ~actor ~instance in
+      reset_key_result state ~key ~expected_epoch
+  in
   match prior with
   | Some previous ->
     let%map () = check_selection state ~actor ~checkpoint:t.checkpoint in
     previous
   | None ->
-    let%bind () = authorize_retirement t ~actor ~instance in
     if not (Epoch.equal state.epoch expected_epoch)
     then Error (stale "developer REPL epoch changed")
     else if key_count state >= state.limits.max_keys_per_instance - 1
@@ -2803,7 +2863,7 @@ let reset_and_wait t ~actor ~instance ~expected_epoch ~key =
     ~request_current:(fun () -> true)
 ;;
 
-let close_and_wait_with_request t ~actor ~instance ~key ~request_current =
+let close_with_request t ~actor ~instance ~intent ~key ~request_current =
   let open Result.Let_syntax in
   let%bind () = check_host t in
   let%bind state =
@@ -2811,82 +2871,101 @@ let close_and_wait_with_request t ~actor ~instance ~key ~request_current =
     |> Result.of_option ~error:(stale "developer REPL instance not found")
   in
   let%bind () = check_method ~original:state.original_actor ~current:actor in
-  let%bind prior = close_key_result state ~key in
-  if prior
-  then Ok ()
-  else if state.closed
-  then Error (stale "developer REPL instance closed")
-  else if key_count state >= state.limits.max_keys_per_instance
-  then Error (limit "developer REPL key ledger full")
-  else (
-    let%bind () = authorize_retirement t ~actor ~instance in
-    let%bind () = check_request_current request_current in
-    let%bind control = begin_control state ~kind:Close_action ~key in
-    match control with
-    | Control_follower control ->
-      Eio.Promise.await control.finished;
+  let%bind prior = close_key_result state ~key ~intent in
+  let%bind prior =
+    match prior with
+    | Some _ -> Ok prior
+    | None ->
+      let%bind () = check_instance t state ~actor in
+      let%bind () = authorize_retirement t ~actor ~instance in
+      let%bind () = check_request_current request_current in
       let%bind () = check_method ~original:state.original_actor ~current:actor in
-      (match control.outcome with
-       | Some (Close_done result) -> result
-       | Some (Control_raised (exn, backtrace)) ->
-         Stdlib.Printexc.raise_with_backtrace exn backtrace
-       | Some (Reset_done _) | None -> assert false)
-    | Control_owner control ->
-      let evaluator_close_started = ref false in
-      let run () =
-        Eio.Cancel.protect (fun () ->
-          let%bind () = check_selection state ~actor ~checkpoint:t.checkpoint in
-          join_active state;
-          evaluator_close_started := true;
-          let%bind () = retire_instance t ~actor ~instance in
-          clear_settled_task state;
-          with_gate state.gate (fun () ->
-            let%bind prior = close_key_result state ~key in
-            if prior
-            then Ok ()
-            else (
-              let%bind () = check_instance t state ~actor in
-              let%bind () = check_selection state ~actor ~checkpoint:t.checkpoint in
-              if state.borrowed > 0 || Option.is_some state.active
-              then Error (busy "developer REPL Task or statement is active")
-              else if key_count state >= state.limits.max_keys_per_instance
-              then Error (limit "developer REPL key ledger full")
-              else (
-                evaluator_close_started := true;
-                let%bind () =
-                  Evaluator.close state.evaluator
-                  |> Result.map_error ~f:(fun _ -> busy "developer REPL evaluator busy")
-                in
-                Capture_host.Source_selection.Retained.close_and_wait
-                  state.retained_source;
-                state.closed <- true;
-                state.pending_source <- "";
-                state.trace_provenance <- None;
-                state.task_origins <- [];
-                state.task_ordinal <- 0;
-                state.close_keys <- key :: state.close_keys;
-                Ok ()))))
-      in
-      (match run () with
-       | result ->
-         finish_control
-           state
-           control
-           ~outcome:(Close_done result)
-           ~retry_cleanup:(!evaluator_close_started && Result.is_error result);
-         if Result.is_ok result
-         then
-           Option.iter t.on_change ~f:(fun notify ->
-             notify (Change.Instance_invalidated state.id));
-         result
-       | exception exn ->
-         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-         finish_control
-           state
-           control
-           ~outcome:(Control_raised (exn, backtrace))
-           ~retry_cleanup:!evaluator_close_started;
-         Stdlib.Printexc.raise_with_backtrace exn backtrace))
+      close_key_result state ~key ~intent
+  in
+  match prior with
+  | Some disposition -> close_disposition_result disposition
+  | None ->
+    let%bind () = check_instance t state ~actor in
+    let%bind control = begin_close state ~intent ~key in
+    (match control with
+     | Control_follower control ->
+       Eio.Promise.await control.finished;
+       let%bind () = check_method ~original:state.original_actor ~current:actor in
+       (match control.outcome with
+        | Some (Close_done result) -> result
+        | Some (Control_raised (exn, backtrace)) ->
+          Stdlib.Printexc.raise_with_backtrace exn backtrace
+        | Some (Reset_done _) | None -> assert false)
+     | Control_owner control ->
+       let evaluator_close_started = ref false in
+       let run () =
+         Eio.Cancel.protect (fun () ->
+           let%bind () = check_selection state ~actor ~checkpoint:t.checkpoint in
+           join_active state;
+           evaluator_close_started := true;
+           let%bind () = retire_instance t ~actor ~instance in
+           clear_settled_task state;
+           with_gate state.gate (fun () ->
+             let%bind () = check_instance t state ~actor in
+             let%bind () = check_selection state ~actor ~checkpoint:t.checkpoint in
+             if state.borrowed > 0 || Option.is_some state.active
+             then Error (busy "developer REPL Task or statement is active")
+             else (
+               let%bind () =
+                 Evaluator.close state.evaluator
+                 |> Result.map_error ~f:(fun _ -> busy "developer REPL evaluator busy")
+               in
+               Capture_host.Source_selection.Retained.close_and_wait state.retained_source;
+               state.closed <- true;
+               state.pending_source <- "";
+               state.trace_provenance <- None;
+               state.task_origins <- [];
+               state.task_ordinal <- 0;
+               state.close_keys
+               <- { key; intent; disposition = Closed } :: state.close_keys;
+               Ok ())))
+       in
+       (match run () with
+        | result ->
+          finish_control
+            state
+            control
+            ~outcome:(Close_done result)
+            ~retry_cleanup:(!evaluator_close_started && Result.is_error result);
+          if Result.is_ok result
+          then
+            Option.iter t.on_change ~f:(fun notify ->
+              notify (Change.Instance_invalidated state.id));
+          result
+        | exception exn ->
+          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+          finish_control
+            state
+            control
+            ~outcome:(Control_raised (exn, backtrace))
+            ~retry_cleanup:!evaluator_close_started;
+          Stdlib.Printexc.raise_with_backtrace exn backtrace))
+;;
+
+let close_and_wait_with_request t ~actor ~instance ~key ~request_current =
+  close_with_request t ~actor ~instance ~intent:Whole_instance ~key ~request_current
+;;
+
+let close_observed_epoch_and_wait_with_request
+      t
+      ~actor
+      ~instance
+      ~expected_epoch
+      ~key
+      ~request_current
+  =
+  close_with_request
+    t
+    ~actor
+    ~instance
+    ~intent:(Observed_epoch expected_epoch)
+    ~key
+    ~request_current
 ;;
 
 let close_and_wait t ~actor ~instance ~key =

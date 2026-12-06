@@ -16,6 +16,49 @@ val name : t -> string
 val description : t -> string
 val expected_server : t -> Agent_protocol.Id.Server.t option
 
+type transport =
+  | Unix_socket
+  | Http
+  | Https
+
+val transport : t -> transport
+
+(** Endpoint classification for clients that require TLS off loopback.
+    Existing profile operations accept the shared transport's usual endpoints. *)
+val is_local_or_tls : t -> bool
+
+type initialized_connection =
+  { connection : Agent_client.Connection.t
+  ; initialized : Agent_protocol.Initialize.Response.t
+  }
+
+type verification =
+  | Connected of initialized_connection
+  | Different_server of
+      { expected : Agent_protocol.Id.Server.t
+      ; received : Agent_protocol.Id.Server.t
+      }
+
+(** Send one Initialize with the caller's requested features and inbound event
+    ceiling. [Connected] transfers the client and its exact current proof to
+    the caller. It matches the profile's expected server when one is present.
+    [Different_server] returns safe identifiers after closing the candidate.
+    The caller remains responsible for its own account and capability checks.
+    [admit] rechecks an optional caller fence before credentials, before dialing
+    and before Initialize. [probe_only] omits HTTP event/control lanes and only
+    supports Initialize on that transport. *)
+val connect_checked
+  :  t
+  -> sw:Eio.Switch.t
+  -> env:Eio_unix.Stdenv.base
+  -> notification_capacity:int
+  -> ?max_inbound_event_bytes:int
+  -> ?probe_only:bool
+  -> ?admit:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> features:string list
+  -> unit
+  -> (verification, Agent_protocol.Error.t) result
+
 (** Open an owned connection, initialize it and validate pinned host identity
     before returning it. Failure closes the opened connection. *)
 val connect

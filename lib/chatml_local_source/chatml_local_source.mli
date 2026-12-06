@@ -113,6 +113,15 @@ val open_subroot
     lifecycle and caller checkpoint/cancellation behavior match read/fold. *)
 val identity : t -> checkpoint:(unit -> unit) -> (Directory_identity.t, Error.t) Result.t
 
+(** Private comparison input for durable recovery. Includes the exact opened
+    directory's device, inode and birth time. [None] means the platform or
+    filesystem supplied insufficient evidence. This value conveys no authority
+    and must not be sent to clients. *)
+val recovery_identity
+  :  t
+  -> checkpoint:(unit -> unit)
+  -> (string option, Error.t) Result.t
+
 (** Explicit idempotent joined release. First rejects new operations, joins
     active native operations and closes the retained descriptor. The switch's
     finalizer may safely repeat this call. Explicit close unregisters its release
@@ -173,6 +182,24 @@ val fold_directory
   -> init:'a
   -> checkpoint:(unit -> unit)
   -> f:('a -> name:string -> ('a, 'error) Result.t)
+  -> ('a * int, [ `Filesystem of Error.t | `Callback of 'error ]) Result.t
+
+type entry_kind =
+  | Unknown
+  | File
+  | Directory
+  | Unsupported
+
+(** Same bounded traversal as [fold_directory], with no-follow metadata from
+    the acquired directory. The observed kind is for presentation. A later
+    source read or browse still validates the actual object it opens. *)
+val fold_entries
+  :  t
+  -> directory:Source.Portable_path.t option
+  -> max_entries:int
+  -> init:'a
+  -> checkpoint:(unit -> unit)
+  -> f:('a -> name:string -> kind:entry_kind -> ('a, 'error) Result.t)
   -> ('a * int, [ `Filesystem of Error.t | `Callback of 'error ]) Result.t
 
 (** Open parents descriptor-relative as above. Final leaf uses kernel

@@ -78,6 +78,52 @@ module Prepared = struct
     }
 
   let entries t = Publication.Prepared.entries t.publication
+
+  let require_ready t required =
+    if List.is_empty required
+    then Ok ()
+    else
+      let module Id = Agent_protocol.Id.Prompt_definition in
+      let by_id = Hashtbl.create (module Id) in
+      List.iter (entries t) ~f:(fun entry ->
+        Hashtbl.set by_id ~key:entry.Catalog.definition.id ~data:entry);
+      let failed =
+        List.filter_map required ~f:(fun id ->
+          match Hashtbl.find by_id id with
+          | Some { availability = Ready _; _ } -> None
+          | Some entry -> Some (id, Some entry)
+          | None -> Some (id, None))
+      in
+      match failed with
+      | [] -> Ok ()
+      | (id, entry) :: remaining ->
+        let name =
+          Option.value_map entry ~default:(Id.to_string id) ~f:(fun entry ->
+            let name = entry.Catalog.definition.config_name in
+            if String.length name <= 72 then name else String.prefix name 72 ^ "…")
+        in
+        let reason =
+          match entry with
+          | Some { availability = Unavailable (diagnostic :: _); _ }
+            when String.length diagnostic.message <= 360
+                 && String.Utf8.is_valid diagnostic.message -> diagnostic.message
+          | _ -> "Check its source file and configured source grants."
+        in
+        let other =
+          match remaining with
+          | [] -> ""
+          | remaining ->
+            sprintf " %d other definitions were not admitted." (List.length remaining)
+        in
+        Error
+          (Agent_protocol.Error.create
+             Configuration_invalid
+             ~message:
+               (sprintf "Agent definition %s is unavailable. %s%s" name reason other)
+             ~retryable:false
+             ())
+  ;;
+
   let previous_history t = Publication.Prepared.previous_history t.publication
   let history t = Publication.Prepared.history t.publication
 end
@@ -109,11 +155,13 @@ let original_source_limits () =
   |> Or_error.ok_exn
 ;;
 
-let create ~sw ~env ~store ~origin ~sources ~content_limits ~checkpoint =
+let create ~sw ~env ~store ~origin ~existing_only ~sources ~content_limits ~checkpoint =
   let open Result.Let_syntax in
   let root = Agent_store.Session_store.data_root store in
   let%bind artifacts =
-    Agent_store.Prompt_artifact_store.create
+    (if existing_only
+     then Agent_store.Prompt_artifact_store.open_existing
+     else Agent_store.Prompt_artifact_store.create)
       ~env
       ~root:(Agent_store.Data_root.prompt_artifacts_path root)
     |> Result.map_error ~f:(fun error -> Error.Store error)

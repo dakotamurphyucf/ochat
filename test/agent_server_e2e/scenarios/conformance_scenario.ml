@@ -216,16 +216,17 @@ let stop_daemon env daemon =
   | None -> ignore (Daemon_process.stop daemon ~env ~grace_seconds:1.)
 ;;
 
-let with_daemon ~sw env fixture f =
+let with_daemon ?(environment_overrides = []) ?(readiness_seconds = 5.) ~sw env fixture f =
   let daemon =
-    Daemon_process.start
+    Daemon_process.start_with_environment_overrides
       ~sw
       ~env
       ~fixture
+      ~environment_overrides
       ~config_path:(Config_fixture.config_path fixture)
   in
   let health =
-    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:5. with
+    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:readiness_seconds with
     | Ok health -> health
     | Error error -> readiness_failure daemon error
   in
@@ -455,15 +456,19 @@ let require_equal_portable_read expected actual =
       , { expected : portable_read_observation; actual : portable_read_observation }]
 ;;
 
-let http_client ~sw env fixture =
+let http_connection ~sw env fixture ~token =
   Agent_transport_http.Client.connect
     ~sw
     ~env
     ~uri:
       (Uri.of_string (sprintf "http://127.0.0.1:%d" (Config_fixture.http_port fixture)))
-    ~bearer_token:(Some (Config_fixture.admin_token fixture))
+    ~bearer_token:(Some token)
     ~notification_capacity:1_024
   |> protocol_ok
+;;
+
+let http_client ~sw env fixture =
+  http_connection ~sw env fixture ~token:(Config_fixture.admin_token fixture)
   |> client_of_connection
 ;;
 
@@ -590,32 +595,35 @@ let embedded_options environment fixture data_root =
     }
 ;;
 
+let embedded_daemon_options ?transport_policy ?(default_model = "gpt-4.1") ~sw env ~home =
+  let module Platform = Inference_composition.Provider_platform in
+  let platform =
+    Platform.create
+      ?transport_policy
+      ~sw
+      ~env
+      ~home
+      ~api_url:None
+      ~lookup:(fun _ -> None)
+      ~default_model
+      ~namespace:(Platform.new_namespace env)
+      ~callback_port:1455
+      ()
+    |> Result.map_error ~f:(fun error ->
+      Sexp.to_string_hum (Agent_protocol.Provider_operator.Error.sexp_of_t error))
+    |> Result.ok_or_failwith
+  in
+  { (Inference_composition.daemon_options (Platform.host platform)) with
+    provider_operator_factory = Some (Platform.factory platform)
+  }
+;;
+
 let direct_embedded_observation env environment fixture =
   let roots : Temporary_environment.roots = Temporary_environment.roots environment in
   let data_root = Filename.concat roots.data "conformance-embedded-direct" in
   Support.Provider_fixture.provision ~env fixture;
   Eio.Switch.run (fun sw ->
-    let module Platform = Inference_composition.Provider_platform in
-    let platform =
-      Platform.create
-        ~sw
-        ~env
-        ~home:roots.home
-        ~api_url:None
-        ~lookup:(fun _ -> None)
-        ~default_model:"gpt-4.1"
-        ~namespace:(Platform.new_namespace env)
-        ~callback_port:1455
-        ()
-      |> Result.map_error ~f:(fun error ->
-        Sexp.to_string_hum (Agent_protocol.Provider_operator.Error.sexp_of_t error))
-      |> Result.ok_or_failwith
-    in
-    let daemon_options =
-      { (Inference_composition.daemon_options (Platform.host platform)) with
-        provider_operator_factory = Some (Platform.factory platform)
-      }
-    in
+    let daemon_options = embedded_daemon_options ~sw env ~home:roots.home in
     let embedded =
       Agent_server.Embedded.start
         ~daemon_options
@@ -726,6 +734,7 @@ let attach_replay connection session_id ~key =
       ; requested_mode = Read_only
       ; subscribe = false
       ; after_sequence = Some 0L
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -745,7 +754,7 @@ let attach_replay connection session_id ~key =
 let replay_events connection session_id ~key =
   match (attach_replay connection session_id ~key).replay with
   | Events events -> events
-  | Current | Snapshot _ -> assert false
+  | Current | Snapshot _ | Bounded_snapshot _ -> assert false
 ;;
 
 let list_contains_session connection session_id =
@@ -818,7 +827,7 @@ let lifecycle_observation connection ~key_prefix =
   let events =
     match replay.replay with
     | Events events -> events
-    | Current | Snapshot _ -> assert false
+    | Current | Snapshot _ | Bounded_snapshot _ -> assert false
   in
   let detached =
     detach connection created.session.id replay.attachment.id ~key:(key_prefix ^ ":detach")
@@ -1228,6 +1237,7 @@ let attach_read_only ?(subscribe = false) connection session_id ~key =
       ; requested_mode = Read_only
       ; subscribe
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -1339,6 +1349,7 @@ let error_observations connection ~key_prefix =
           ; expected_revision = created.session.revision
           ; target_revision = Agent_protocol.Id.Prompt_revision.create ()
           ; allow_migration = false
+          ; require_current_catalog = false
           ; idempotency_key = idempotency_key (key_prefix ^ ":upgrade")
           } )
     ; ( "read-only-delete"
@@ -2339,7 +2350,10 @@ type configuration_observation =
 
 let configuration_observation connection ~key_prefix =
   let module C = Agent_protocol.Session_configuration in
-  ignore (initialize connection : Agent_protocol.Initialize.Response.t);
+  let module Options = Agent_protocol.Session_configuration_options in
+  ignore
+    (initialize ~features:[ Options.feature ] connection
+     : Agent_protocol.Initialize.Response.t);
   let created, _duplicate = create_session connection ~key:(key_prefix ^ ":create") in
   let session_id = created.session.id in
   let attachment = (Option.value_exn created.attachment).attachment in
@@ -2350,6 +2364,18 @@ let configuration_observation connection ~key_prefix =
     | _ -> fail "configuration_get returned the wrong result variant"
   in
   let initial = get () in
+  (match
+     request
+       connection
+       (Session_configuration_options
+          { session_id
+          ; attachment_id = attachment.id
+          ; generation = created.session.generation
+          ; revision = initial.revision
+          })
+   with
+   | Session_configuration_options { choices = None; _ } -> ()
+   | _ -> fail "unconfigured hosts must not advertise configuration choices");
   let patch =
     C.Patch.create ~model:"conformance-config-model" ~settings:[] () |> protocol_ok
   in
@@ -2492,6 +2518,32 @@ let test_session_configuration env environment =
                    , (baseline : configuration_observation)
                    , (actual : configuration_observation)]))))
 ;;
+
+module Configuration_options = Configuration_options_conformance.Make (struct
+    type nonrec client = client
+
+    let fixture = fixture
+
+    let with_daemon ?environment_overrides ~sw env fixture f =
+      with_daemon ?environment_overrides ~sw env fixture f
+    ;;
+
+    let embedded_options = embedded_options
+    let embedded_daemon_options = embedded_daemon_options
+    let http_connection = http_connection
+    let client_of_connection = client_of_connection
+    let catalog_ids = catalog_ids
+    let create_session = create_session
+    let attach_replay = attach_replay
+    let history_snapshot = history_snapshot
+    let initialize = initialize
+    let request_public = request_public
+    let request = request
+    let request_error = request_error
+    let protocol_ok = protocol_ok
+    let fail = fail
+    let idempotency_key = idempotency_key
+  end)
 
 type organization_observation =
   { create_retry_exact : bool
@@ -3659,6 +3711,7 @@ module History_editing = struct
              ; requested_mode = mode
              ; subscribe = false
              ; after_sequence = None
+             ; history_budget = None
              ; reclaim_token = None
              ; idempotency_key = idempotency_key (key_prefix ^ suffix)
              })
@@ -4070,7 +4123,9 @@ let test_goal_operator env environment =
   let fs = Eio.Stdenv.fs env in
   let configuration =
     Config_fixture.configuration fixture ()
-    |> String.substr_replace_first ~pattern:"(tool_default deny)" ~with_:"(tool_default allow)"
+    |> String.substr_replace_first
+         ~pattern:"(tool_default deny)"
+         ~with_:"(tool_default allow)"
   in
   Eio.Path.save
     ~create:(`Or_truncate 0o600)
@@ -4089,6 +4144,161 @@ let test_goal_operator env environment =
           session_spec bootstrap)
       in
       Goal_operator_conformance.check ~sw ~env fixture ~spec))
+;;
+
+let test_goal_input_checkpoint env environment =
+  let module Checkpoint = Goal_checkpoint_conformance in
+  let fixture = fixture env environment "conformance-goal-input-checkpoint" in
+  Config_fixture.grant_public_scopes
+    fixture
+    [ View_session_transcript; View_security_state ];
+  Eio.Path.save
+    ~create:(`Or_truncate 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
+    Checkpoint.prompt;
+  Eio.Switch.run (fun provider_scope ->
+    let port = reserve_port env in
+    let calls = Checkpoint.start_provider ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Checkpoint.commit ~sw ~env fixture ~spec))
+    in
+    Eio.Switch.run (fun sw ->
+      with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+        Checkpoint.inspect_restarted ~sw ~env fixture retained));
+    if not (Int.equal (calls ()) 0) then fail "passive checkpoint invoked a provider")
+;;
+
+let test_goal_operator_input env environment =
+  let module Checkpoint = Goal_checkpoint_conformance in
+  let fixture =
+    Config_fixture.create
+      ~snapshot_policy:Journal_replay
+      environment
+      ~name:"conformance-goal-operator-input"
+      ~http_port:(reserve_port env)
+  in
+  Eio.Path.save
+    ~create:(`Or_truncate 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
+    Checkpoint.operator_prompt;
+  Eio.Switch.run (fun provider_scope ->
+    let port = reserve_port env in
+    let provider = Support.Background_provider.start ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Checkpoint.commit ~sw ~env fixture ~spec))
+    in
+    Goal_input_conformance.prepare_http_authority fixture retained ~expires_at:None;
+    let request, original =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let original =
+            Goal_input_conformance.exercise ~sw ~env fixture ~provider retained
+          in
+          let request =
+            Goal_input_conformance.check_receipt_authorities
+              ~sw
+              ~env
+              fixture
+              retained
+              original
+          in
+          request, original))
+    in
+    let expiry =
+      Agent_protocol.Timestamp.of_string "2000-01-01T00:00:00Z" |> protocol_ok
+    in
+    Goal_input_conformance.prepare_http_authority
+      fixture
+      retained
+      ~expires_at:(Some expiry);
+    Eio.Switch.run (fun sw ->
+      (* Startup validates the retained journal containing both governed Turns.
+         Keep the short readiness guard for the two small setup processes. *)
+      with_daemon
+        ~sw
+        env
+        fixture
+        ~environment_overrides
+        ~readiness_seconds:45.
+        (fun _daemon _health ->
+           Goal_input_conformance.check_expired_receipt ~sw ~env fixture request;
+           Goal_input_conformance.check_reopened_receipt
+             ~sw
+             ~env
+             fixture
+             retained
+             original;
+           Goal_input_conformance.check_legacy ~sw ~env fixture retained));
+    if not (Int.equal (Support.Background_provider.request_count provider) 2)
+    then fail "receipt-only process reopen invoked the provider")
+;;
+
+let test_fresh_authored_run env environment =
+  let fixture =
+    Config_fixture.create
+      ~snapshot_policy:Journal_replay
+      environment
+      ~name:"conformance-fresh-authored-run"
+      ~http_port:(reserve_port env)
+  in
+  Fresh_run_conformance.configure ~env fixture;
+  Eio.Switch.run (fun provider_scope ->
+    let module Provider = Support.Background_provider in
+    let port = reserve_port env in
+    let provider = Provider.start ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Fresh_run_conformance.exercise ~sw ~env ~fixture ~provider ~spec))
+    in
+    Eio.Switch.run (fun sw ->
+      with_daemon
+        ~sw
+        env
+        fixture
+        ~environment_overrides
+        ~readiness_seconds:45.
+        (fun daemon _health ->
+           Fresh_run_conformance.check_reopen ~sw ~env ~fixture ~daemon retained));
+    if not (Int.equal (Provider.request_count provider) 1)
+    then fail "receipt-only host reopen invoked the provider")
 ;;
 
 let test_recurrence_operator env environment =
@@ -4208,6 +4418,7 @@ let cases =
   ; "conformance.session-activity", test_session_activity
   ; "conformance.session-organization", test_session_organization
   ; "conformance.session-configuration", test_session_configuration
+  ; "conformance.configuration-options", Configuration_options.run
   ; "conformance.organization-crud", test_organization_crud
   ; "conformance.organization-authority-reopen", test_organization_authority_reopen
   ; "conformance.organization-missing-scopes", test_organization_missing_scopes
@@ -4219,7 +4430,10 @@ let cases =
   ; "conformance.event-order", test_event_order
   ; "conformance.visibility", test_visibility
   ; "conformance.run-admission", test_run_admission
+  ; "conformance.fresh-authored-run", test_fresh_authored_run
   ; "conformance.goal-operator", test_goal_operator
+  ; "conformance.goal-input-checkpoint", test_goal_input_checkpoint
+  ; "conformance.goal-operator-input", test_goal_operator_input
   ; "conformance.recurrence-operator", test_recurrence_operator
   ; "conformance.instruction-operator", test_instruction_operator
   ; "conformance.pending-inputs", test_pending_inputs
@@ -4273,23 +4487,34 @@ let method_coverage =
   ; "session.search.navigate", "conformance.conversation-search"
   ; "session.update_organization", "conformance.session-organization"
   ; "session.configuration_get", "conformance.session-configuration"
+  ; "session.configuration_options", "conformance.configuration-options"
   ; "session.configuration_update", "conformance.session-configuration"
   ; "session.inference_summary", "conformance.inference-reads"
   ; "session.inference_observations", "conformance.inference-reads"
   ; "session.attach", "conformance.session-lifecycle"
+  ; "session.attach_observed", "session_lifecycle/observed_attach_tests"
   ; "session.detach", "conformance.session-lifecycle"
   ; "session.renew_owner", "conformance.error-codes"
   ; "session.start", "conformance.session-lifecycle"
   ; "session.run.start", "conformance.run-admission"
   ; "session.recovery.enable", "daemon-recovery.converter-adoption"
   ; "session.recovery.notes.inspect", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.list_owned", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.read_owned", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.read_shared", "daemon-recovery.note-share-operator"
   ; "session.recovery.notes.revoke_share", "daemon-recovery.note-share-operator"
   ; "session.recovery.notes.share", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.observe_recipient", "daemon-recovery.note-delivery"
+  ; "session.recovery.notes.share_and_deliver", "daemon-recovery.note-delivery"
+  ; "session.recovery.notes.list_issued", "daemon-recovery.note-delivery"
+  ; "session.recovery.notes.list_received", "daemon-recovery.note-delivery"
   ; "session.recovery.query", "daemon-recovery.converter-adoption"
   ; "session.recovery.read_asset", "daemon-recovery.converter-adoption"
   ; "session.recovery.read_text", "daemon-recovery.converter-adoption"
+  ; "session.recovery.checkpoint_and_rollover", "embedded-recovery.owner-enrollment"
   ; "session.recovery.rollover", "daemon-recovery.operator-rollover"
   ; "session.recovery.followup", "daemon-recovery.connected-followup"
+  ; "session.recovery.context_facts", "daemon-recovery.authored-checkpoint"
   ; "session.recovery.status", "daemon-recovery.operator-rollover"
   ; "session.recovery.windows", "daemon-recovery.converter-adoption"
   ; "session.goals", "conformance.goal-operator"
@@ -4297,6 +4522,10 @@ let method_coverage =
   ; "session.goal.command", "conformance.goal-operator"
   ; "session.goal.start", "conformance.goal-operator"
   ; "session.goal.resume", "conformance.goal-operator"
+  ; "session.run.fresh_query", "conformance.fresh-authored-run"
+  ; "session.run.start_fresh", "conformance.fresh-authored-run"
+  ; "session.goal.input_query", "conformance.goal-operator-input"
+  ; "session.goal.submit_input", "conformance.goal-operator-input"
   ; "session.recurrences", "conformance.recurrence-operator"
   ; "session.recurrence", "conformance.recurrence-operator"
   ; "session.recurrence.status", "conformance.recurrence-operator"
@@ -4305,6 +4534,7 @@ let method_coverage =
   ; "session.instructions_get", "conformance.instruction-operator"
   ; "session.instructions_refresh", "conformance.instruction-operator"
   ; "session.instructions_capture", "conformance.instruction-operator"
+  ; "session.instructions_preview", "conformance.instruction-operator"
   ; "session.instructions_activate", "conformance.instruction-operator"
   ; "session.instructions_remove", "conformance.instruction-operator"
   ; "session.run", "conformance.run-admission"
@@ -4325,6 +4555,7 @@ let method_coverage =
   ; "session.rebuild", "conformance.error-codes"
   ; "session.upgrade_prompt", "conformance.error-codes"
   ; "session.delete", "conformance.retained-lifecycle"
+  ; "session.retained_delete", "session_lifecycle/lifecycle_service_tests"
   ; "session.restore", "conformance.retained-lifecycle"
   ; "session.resume", "conformance.retained-lifecycle"
   ; "permission.list", "conformance.permissions-grants"

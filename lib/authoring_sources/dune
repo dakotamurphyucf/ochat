@@ -21,6 +21,7 @@
     lib/agent_server/authoring_instruction_sources.ml %{dep:../agent_server/authoring_instruction_sources.ml}
     lib/agent_client/instruction_controls.ml %{dep:../agent_client/instruction_controls.ml}
     lib/agent_client/instruction_controls.mli %{dep:../agent_client/instruction_controls.mli}
+    lib/agent_client/selected_session_policy.ml %{dep:../agent_client/selected_session_policy.ml}
     lib/agent_client/session_handle.ml %{dep:../agent_client/session_handle.ml}
     lib/agent_client/session_handle.mli %{dep:../agent_client/session_handle.mli}
     lib/agent_protocol/command.ml %{dep:../agent_protocol/command.ml}
@@ -513,6 +514,9 @@
     lib/agent_server/developer_historical_source.ml %{dep:../agent_server/developer_historical_source.ml}
     lib/agent_server/authoring_context_service_core.ml %{dep:../agent_server/authoring_context_service_core.ml}
     lib/agent_server/authoring_context_service.ml %{dep:../agent_server/authoring_context_service.ml}
+    lib/agent_server/pagination.ml %{dep:../agent_server/pagination.ml}
+    lib/agent_server/authoring_semantic_service.ml %{dep:../agent_server/authoring_semantic_service.ml}
+    lib/agent_server/authoring_semantic_query.ml %{dep:../agent_server/authoring_semantic_query.ml}
     lib/agent_server/authoring_host_policy.ml %{dep:../agent_server/authoring_host_policy.ml}
     lib/agent_server/authoring_upload_host.ml %{dep:../agent_server/authoring_upload_host.ml}
     lib/agent_server/authoring_configured_upload_policy.ml %{dep:../agent_server/authoring_configured_upload_policy.ml}

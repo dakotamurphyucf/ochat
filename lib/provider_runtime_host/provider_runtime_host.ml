@@ -35,6 +35,7 @@ let create
       ~environment_sources
       ~oauth
       ~oauth_lease
+      ~login_modes
       ~start_login
       ~inference_principal
       ~authorize_bridge
@@ -170,6 +171,7 @@ let create
                 ~oauth
                 ~owner_records:records
                 ~command_intents:intents
+                ~login_modes
                 ~start_login
                 ~authorize
                 ~clock:(Eio.Stdenv.mono_clock env)

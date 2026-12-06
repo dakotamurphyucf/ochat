@@ -1,0 +1,14 @@
+(library
+ (name bundled_textmate)
+ (public_name ochat.bundled_textmate)
+ (libraries core jsonaf textmate-language mtime.clock)
+ (preprocess (pps ppx_jane ppx_blob))
+ (preprocessor_deps
+  ../terminal_highlighting/grammars/ocaml.json
+  ../terminal_highlighting/grammars/vscode/python.json
+  ../terminal_highlighting/grammars/vscode/python-regexp.json
+  ../terminal_highlighting/grammars/vscode/rust.json
+  ../terminal_highlighting/grammars/vscode/javascript.json
+  ../terminal_highlighting/grammars/vscode/javascript-react.json
+  ../terminal_highlighting/grammars/vscode/typescript.json
+  ../terminal_highlighting/grammars/vscode/typescript-react.json))

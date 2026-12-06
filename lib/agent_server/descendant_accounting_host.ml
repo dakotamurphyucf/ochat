@@ -394,7 +394,6 @@ let causal t source =
   let { session = source_session; handle; actor_ref; check_ancestry } = source in
   let module C = Actor.Causal_admission in
   let module PC = A.Policy_canonical_usage in
-  let module Target = A.Policy_cause_data.Goal_target in
   let module Request = A.Goal_policy_contributions.Request in
   let module Cleanup_failure = struct
     type t =
@@ -552,8 +551,7 @@ let causal t source =
       in
       List.map targets ~f:(fun target ->
         match
-          List.filter routes ~f:(fun route ->
-            Target.equal target (C.Root_route.target route))
+          List.filter routes ~f:(fun route -> C.Root_route.matches_target route target)
         with
         | [ route ] -> Ok route
         | [] | _ :: _ ->

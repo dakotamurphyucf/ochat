@@ -950,6 +950,69 @@ let%test_unit "host grant, actor lifetime, reentrancy, and private lookup symmet
           | _ -> false))
 ;;
 
+let%test_unit "Begin receipt is read-only, private, and fenced during lookup" =
+  with_host
+    "ochat-authoring-upload-begin-receipt"
+    (fun
+        ~env:_
+         ~sw:_
+         ~root_handle:_
+         ~store:_
+         ~host
+         ~clock
+         ~actor
+         ~current
+         ~allowed
+         ~publish_allowed:_
+         ~checks:_
+       ->
+       let request = begin_request () in
+       let read ?(actor = actor) ?(checkpoint = Fn.id) request =
+         Host.read_begin host ~actor ~request ~checkpoint
+       in
+       let missing = function
+         | Error (Host.Error.Store Host.Error.Store_code.Missing_or_foreign) -> true
+         | Ok _ | Error _ -> false
+       in
+       check "unadmitted key has no receipt" (missing (read request));
+       check "receipt lookups never allocate an upload" (missing (read request));
+       let receipt = begin_direct host ~actor ~request ~checkpoint:Fn.id |> host_ok in
+       let foreign = make_actor ~id:foreign (ref true) in
+       check
+         "foreign key is indistinguishable from unadmitted"
+         (missing (read ~actor:foreign request));
+       let unauthorized = function
+         | Error Host.Error.Unauthorized -> true
+         | Ok _ | Error _ -> false
+       in
+       check
+         "revocation after admission fences the result"
+         (read request ~checkpoint:(fun () ->
+            Eio.Fiber.yield ();
+            allowed := false)
+          |> unauthorized);
+       allowed := true;
+       let resumed = read request |> host_ok in
+       check
+         "restoring the write grant preserves original receipt"
+         (String.equal
+            (Jsonaf.to_string (B.Begin.response_to_json receipt))
+            (Jsonaf.to_string (B.Begin.response_to_json resumed)));
+       current := false;
+       check
+         "retired actor cannot disclose receipt"
+         (match read request with
+          | Error Host.Error.Expired_actor -> true
+          | Ok _ | Error _ -> false);
+       current := true;
+       Eio_mock.Clock.set_time clock 10_000.;
+       check
+         "expired stage cannot disclose receipt"
+         (match read request with
+          | Error (Host.Error.Store Host.Error.Store_code.Expired) -> true
+          | Ok _ | Error _ -> false))
+;;
+
 let%test_unit "yielding checkpoint revocation leaves both gates usable" =
   with_host
     "ochat-authoring-upload-host-checkpoint"

@@ -39,6 +39,7 @@ let attach connection session_id =
          ; requested_mode = Read_only
          ; subscribe = false
          ; after_sequence = None
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key "attach"
          })

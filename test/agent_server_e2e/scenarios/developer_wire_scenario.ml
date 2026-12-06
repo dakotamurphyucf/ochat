@@ -198,7 +198,7 @@ let call_trace client ~limits request =
   T.Response.of_method_and_json ~limits ~method_ result |> ok
 ;;
 
-let initialize_response ?(repl = false) ?(trace = false) client =
+let initialize_response ?(repl = false) ?(guarded_close = false) ?(trace = false) client =
   let implementation =
     P.Initialize.Implementation.create ~name:"developer-wire-e2e" ~version:"1" |> ok
   in
@@ -210,6 +210,7 @@ let initialize_response ?(repl = false) ?(trace = false) client =
       ~features:
         ([ P.Authoring.Features.core; P.Authoring.Features.semantic; D.Features.run ]
          @ (if repl then [ R.Features.repl; R.Features.events ] else [])
+         @ (if guarded_close then [ R.Features.close_observed_epoch ] else [])
          @ if trace then [ T.Features.trace ] else [])
       ~event_encodings:[ Json ]
       ~max_inbound_event_bytes:(2 * 1024 * 1024)
@@ -623,6 +624,21 @@ let qualify_client
     ~finally:client.close
 ;;
 
+let repl_outcome client request =
+  call_outcome
+    client
+    ~method_:(R.Request.method_name request)
+    ~params:(R.Request.params request)
+;;
+
+let guarded_close view key =
+  R.Request.Close_observed_epoch_and_wait
+    (R.Current_epoch.create
+       ~instance:(R.View.instance view)
+       ~epoch:(R.View.epoch view)
+       ~key)
+;;
+
 let qualify_configured_repl client =
   Exn.protect
     ~f:(fun () ->
@@ -822,6 +838,15 @@ let qualify_configured_repl client =
            (not (R.Wire_id.Epoch.equal (R.View.epoch created) (R.View.epoch next)))
            "configured REPL Reset did not replace epoch"
        | _ -> fail "configured REPL Reset returned another method");
+      let guard = guarded_close created (key "unnegotiated-guarded-close") in
+      require
+        (not (R.Capabilities.supports caps (R.Request.method_name guard)))
+        "legacy peer received guarded Close capabilities";
+      (match repl_outcome client guard with
+       | Error { code = Permission_denied; _ } -> ()
+       | Error error ->
+         raise_s [%sexp "unexpected guarded Close denial", (error : P.Error.t)]
+       | Ok _ -> fail "legacy connection admitted guarded Close");
       match
         call_repl
           client
@@ -836,7 +861,140 @@ let qualify_configured_repl client =
     ~finally:client.close
 ;;
 
-let qualify_typed_repl_cancel connection =
+let qualify_guarded_close repl peer ~limits created =
+  let module Client = Agent_client.Developer_repl_connection in
+  Exn.protect ~finally:peer.close ~f:(fun () ->
+    let initialized = initialize_response ~repl:true ~guarded_close:true peer in
+    require
+      (List.mem
+         initialized.enabled_features
+         R.Features.close_observed_epoch
+         ~equal:String.equal)
+      "guarded Close was not negotiated by the second connection";
+    require
+      (Client.supports_close_observed_epoch repl)
+      "typed connection lacks guarded Close";
+    let instance = R.View.instance created in
+    let key text = P.Idempotency_key.of_string text |> ok in
+    let control view text =
+      R.Current_epoch.create ~instance ~epoch:(R.View.epoch view) ~key:(key text)
+    in
+    let next =
+      match call_repl peer ~limits (Reset_and_wait (control created "guard-reset")) with
+      | R.Response.Reset_and_wait next -> next
+      | _ -> fail "second connection did not Reset the REPL"
+    in
+    require
+      (not (R.Wire_id.Epoch.equal (R.View.epoch next) (R.View.epoch created)))
+      "second connection did not replace the epoch";
+    let stale_key = key "guard-stale" in
+    let stale_request = guarded_close created stale_key in
+    let require_stale (outcome : (_, P.Error.t) result) =
+      match outcome with
+      | Error error when R.Observed_close_rejection.is_epoch_changed error -> error
+      | Error error ->
+        raise_s [%sexp "unexpected guarded Close rejection", (error : P.Error.t)]
+      | Ok _ -> fail "old Close settled the successor"
+    in
+    let require_generic_stale (outcome : (_, P.Error.t) result) =
+      match outcome with
+      | Error ({ code = Lease_stale; _ } as error) ->
+        require
+          (not (R.Observed_close_rejection.is_epoch_changed error))
+          "generic stale response claimed to resolve guarded Close"
+      | Error error -> raise_s [%sexp "expected generic stale", (error : P.Error.t)]
+      | Ok _ -> fail "expected generic stale rejection"
+    in
+    let unknown_epoch = R.Wire_id.Epoch.of_string "re_unknown" |> ok in
+    let unknown =
+      R.Current_epoch.create ~instance ~epoch:unknown_epoch ~key:(key "guard-unknown")
+    in
+    require_generic_stale (repl_outcome peer (Close_observed_epoch_and_wait unknown));
+    let submit view ~revision ~name ~source =
+      R.Submit.create
+        ~limits
+        ~instance
+        ~epoch:(R.View.epoch view)
+        ~expected_revision:revision
+        ~key:(key name)
+        ~source
+      |> ok
+    in
+    let rejected =
+      Client.close_observed_epoch_and_wait repl (control created "guard-stale")
+      |> require_stale
+    in
+    let submitted =
+      Client.submit
+        repl
+        (submit next ~revision:(R.View.revision next) ~name:"guard-successor" ~source:"8")
+      |> ok
+    in
+    (match R.Submission.status submitted with
+     | Finished -> ()
+     | _ -> fail "successor did not evaluate after stale Close");
+    let held_key = "guard-successor-held" in
+    let held =
+      submit
+        next
+        ~revision:(R.Submission.revision submitted)
+        ~name:held_key
+        ~source:"let rec loop x = loop(x)\nlet never = loop(0)"
+    in
+    let held_lookup = R.Lookup.create ~instance ~key:(key held_key) in
+    let expect_conflict request =
+      match repl_outcome peer request with
+      | Error { code = Conflict; _ } -> ()
+      | Error error ->
+        raise_s [%sexp "unexpected Close key conflict", (error : P.Error.t)]
+      | Ok _ -> fail "a guarded Close key changed intent"
+    in
+    let fresh = control next "guard-fresh-close" in
+    let active = ref None in
+    Eio.Fiber.both
+      (fun () -> active := Some (Client.submit repl held))
+      (fun () ->
+         let observe () = repl_outcome peer (Observe held_lookup) in
+         let rec await_active () =
+           match observe () with
+           | Error { code = Conflict; _ } -> ()
+           | Ok (`Object [ ("found", `False) ]) ->
+             Eio.Fiber.yield ();
+             await_active ()
+           | _ -> fail "successor work never entered the host"
+         in
+         await_active ();
+         ignore
+           (require_stale
+              (repl_outcome peer (guarded_close created (key "guard-while-active")))
+            : P.Error.t);
+         let duplicate = require_stale (repl_outcome peer stale_request) in
+         require
+           (String.equal rejected.message duplicate.message)
+           "exact stale Close retry changed its outcome";
+         expect_conflict (guarded_close next stale_key);
+         expect_conflict (Close_and_wait (R.Lookup.create ~instance ~key:stale_key));
+         (match observe () with
+          | Error { code = Conflict; _ } -> ()
+          | _ -> fail "stale Close interrupted active successor work");
+         (* The peer receives the exact terminal result. The other connection
+            replays the action with the same key, as after losing this result. *)
+         match call_repl peer ~limits (Close_observed_epoch_and_wait fresh) with
+         | Close_observed_epoch_and_wait -> ()
+         | _ -> fail "fresh guarded Close did not settle");
+    (match R.Submission.status (Option.value_exn !active |> ok) with
+     | Stopped (Some diagnostic)
+       when String.is_substring
+              (R.Submission.Diagnostic.message diagnostic)
+              ~substring:"cancelled" -> ()
+     | _ -> fail "fresh guarded Close did not join successor work");
+    Client.close_observed_epoch_and_wait repl fresh |> ok;
+    expect_conflict
+      (Close_and_wait (R.Lookup.create ~instance ~key:(R.Current_epoch.key fresh)));
+    require_generic_stale (repl_outcome peer (Observe held_lookup)))
+;;
+
+let qualify_typed_repl_cancel ?guarded_peer connection =
   Exn.protect
     ~finally:(fun () -> Agent_client.Connection.close connection)
     ~f:(fun () ->
@@ -849,12 +1007,16 @@ let qualify_typed_repl_cancel connection =
           ~protocol_min:P.Version.current
           ~protocol_max:P.Version.current
           ~features:
-            [ P.Authoring.Features.core
-            ; P.Authoring.Features.semantic
-            ; D.Features.run
-            ; R.Features.repl
-            ; R.Features.events
-            ]
+            ([ P.Authoring.Features.core
+             ; P.Authoring.Features.semantic
+             ; D.Features.run
+             ; R.Features.repl
+             ; R.Features.events
+             ]
+             @
+             if Option.is_some guarded_peer
+             then [ R.Features.close_observed_epoch ]
+             else [])
           ~event_encodings:[ Json ]
           ~max_inbound_event_bytes:(2 * 1024 * 1024)
           ()
@@ -964,12 +1126,14 @@ let qualify_typed_repl_cancel connection =
            (R.Submission.revision submitted)
            (R.Submission.revision cancelled))
         "typed control returned another submission identity";
-      match R.Submission.status submitted with
-      | Stopped (Some diagnostic)
-        when String.is_substring
-               (R.Submission.Diagnostic.message diagnostic)
-               ~substring:"cancelled" -> ()
-      | _ -> fail "typed control did not cancel held Submit")
+      (match R.Submission.status submitted with
+       | Stopped (Some diagnostic)
+         when String.is_substring
+                (R.Submission.Diagnostic.message diagnostic)
+                ~substring:"cancelled" -> ()
+       | _ -> fail "typed control did not cancel held Submit");
+      Option.iter guarded_peer ~f:(fun open_peer ->
+        qualify_guarded_close repl (open_peer ()) ~limits created))
 ;;
 
 let qualify_unselected_principal client =
@@ -1946,6 +2110,7 @@ let run_configured env =
                 (http_client ~sw env fixture);
               qualify_configured_repl (http_client ~sw env fixture);
               qualify_typed_repl_cancel
+                ~guarded_peer:(fun () -> http_client ~sw env fixture)
                 (Agent_transport_http.Client.connect
                    ~sw
                    ~env

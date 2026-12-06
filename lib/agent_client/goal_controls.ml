@@ -4,15 +4,30 @@ module Q = P.Goal_query
 module W = P.Goal_control
 
 type t =
-  { connection : Connection.t
+  { initialization : unit -> P.Initialize.Response.t option
+  ; request : P.Command.t -> (P.Method_result.t, P.Error.t) result
   ; session : P.Session_ref.t
   ; attachment : (unit -> P.Id.Attachment.t) option
   }
 
-let create connection ~session ?attachment () = { connection; session; attachment }
+let create connection ~session ?attachment () =
+  { initialization = (fun () -> Connection.initialization connection)
+  ; request = Connection.request_without_history connection
+  ; session
+  ; attachment
+  }
+;;
+
+let create_selected selected ~session ~attachment =
+  { initialization = (fun () -> Some (Connection.Selected_session.admitted_as selected))
+  ; request = Connection.Selected_session.request selected
+  ; session
+  ; attachment = Some attachment
+  }
+;;
 
 let check_host t =
-  match Connection.initialization t.connection with
+  match t.initialization () with
   | None ->
     Error (P.Error.invalid_request "Goal operations require an initialized connection")
   | Some initialized ->
@@ -26,9 +41,7 @@ let matches_query t result = P.Session_ref.equal t.session (Q.Result.session res
 let query t target =
   let%bind.Result () = check_host t in
   let attachment_id = Option.map t.attachment ~f:(fun attachment -> attachment ()) in
-  Connection.request_without_history
-    t.connection
-    (P.Command.Goal_query { session = t.session; attachment_id; target })
+  t.request (P.Command.Goal_query { session = t.session; attachment_id; target })
 ;;
 
 let list t =
@@ -64,11 +77,11 @@ let control t create intent =
     | None -> Error (P.Error.invalid_request "Goal mutation requires a writer attachment")
   in
   let%bind.Result request = create ~session:t.session ~attachment_id intent in
-  Connection.request_without_history t.connection (P.Command.Goal_control request)
+  t.request (P.Command.Goal_control request)
 ;;
 
 let matches_principal t principal_id =
-  Option.exists (Connection.initialization t.connection) ~f:(fun initialized ->
+  Option.exists (t.initialization ()) ~f:(fun initialized ->
     P.Id.Principal.equal initialized.principal.id principal_id)
 ;;
 
@@ -146,4 +159,84 @@ let resume t intent =
   | Ok (P.Method_result.Goal_control (Resume result)) when matches result -> Ok result
   | Ok _ -> Error (P.Error.invalid_request "unexpected session.goal.resume response")
   | Error _ as error -> error
+;;
+
+let enabled t feature ~scope =
+  Option.exists (t.initialization ()) ~f:(fun selected ->
+    List.mem selected.enabled_features feature ~equal:String.equal
+    && Option.for_all scope ~f:(P.Principal.has_scope selected.principal))
+;;
+
+let supports_inspection t =
+  enabled t Q.Features.inspect ~scope:(Some View_session_transcript)
+;;
+
+let supports_control t =
+  Option.is_some t.attachment && enabled t W.Features.control ~scope:(Some Send_messages)
+;;
+
+let supports_operator_input t =
+  Option.is_some t.attachment && enabled t P.Goal_operator_input.feature ~scope:None
+;;
+
+let require_operator_input t =
+  if supports_operator_input t
+  then Ok ()
+  else
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"Goal operator input is unavailable on this connection"
+         ~retryable:false
+         ())
+;;
+
+let operator_input_offer t goal_id =
+  let open Result.Let_syntax in
+  let%bind () = require_operator_input t in
+  let%bind response = control t W.Request.input_query (Offer goal_id) in
+  match response with
+  | Goal_control (Input_query (Offer offer))
+    when Option.for_all offer ~f:(fun (offer : P.Goal_operator_input.Offer.t) ->
+           P.Session_ref.equal t.session offer.selection.session
+           && P.Id.Goal.equal goal_id offer.selection.goal_id) -> Ok offer
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input offer")
+;;
+
+let validate_input_intent t (intent : P.Goal_operator_input.Intent.t) =
+  let%bind.Result () = require_operator_input t in
+  if P.Session_ref.equal t.session intent.selection.session
+  then Ok ()
+  else Error (P.Error.invalid_request "Goal input belongs to another session")
+;;
+
+let matches_input_receipt t intent (receipt : P.Goal_operator_input.Receipt.t) =
+  P.Goal_operator_input.Receipt.matches_intent receipt intent
+  && matches_principal t receipt.principal_id
+;;
+
+let operator_input_receipt t intent =
+  let open Result.Let_syntax in
+  let%bind () = validate_input_intent t intent in
+  let%bind response =
+    control
+      t
+      W.Request.input_query
+      (Receipt (P.Goal_operator_input.Receipt_query.of_intent intent))
+  in
+  match response with
+  | Goal_control (Input_query (Receipt receipt))
+    when Option.for_all receipt ~f:(matches_input_receipt t intent) -> Ok receipt
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input receipt")
+;;
+
+let submit_operator_input t intent =
+  let open Result.Let_syntax in
+  let%bind () = validate_input_intent t intent in
+  let%bind response = control t W.Request.submit_input intent in
+  match response with
+  | Goal_control (Submit_input ((Admitted receipt | Retained receipt) as outcome))
+    when matches_input_receipt t intent receipt -> Ok outcome
+  | Goal_control (Submit_input ((Rejected _ | Uncertain _) as outcome)) -> Ok outcome
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input acknowledgement")
 ;;

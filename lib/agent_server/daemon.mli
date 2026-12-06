@@ -371,7 +371,31 @@ module Developer : sig
   module Configuration = Developer_configuration
 
   module Approval : sig
-    module Pending = Developer_approval_owner.Pending
+    module Pending : sig
+      type t
+
+      type owner =
+        | Command of Agent_store.Developer_command_receipt.Id.t
+        | Claimed_job of
+            { job_id : Agent_protocol.Id.Job.t
+            ; attempt : int
+            }
+
+      type execution =
+        | Native_invocation of Agent_protocol.Id.Invocation.t
+        | Claimed_model_job of
+            { job_id : Agent_protocol.Id.Job.t
+            ; attempt : int
+            }
+
+      val id : t -> Agent_protocol.Id.Permission.t
+      val owner : t -> owner
+      val execution : t -> execution
+      val runtime_id : t -> string
+      val manifest_sha256 : t -> string
+      val redacted_display : t -> string
+      val expires_at : t -> Agent_protocol.Timestamp.t
+    end
 
     type decision = Developer_approval_owner.decision =
       | Approve_once
@@ -772,6 +796,10 @@ val start
   -> ?home:string
   -> process_start_identity:string option
   -> ?options:options
+  -> ?required_catalog_prompts:Agent_protocol.Id.Prompt_definition.t list
+       (** A trusted composition can require its explicitly added, enabled
+           definitions to prepare successfully under this host's source
+           policy. Failure discards the prepared catalog before publication. *)
   -> ?before_activation:
        (Agent_store.Session_store.t -> (unit, Agent_protocol.Error.t) result)
        (** Trusted composition hook after exclusive root ownership and before
@@ -790,6 +818,9 @@ val start
        (** The actual Embedded lifetime supplied by the trusted composition.
            Its durable identity is also held by the local authenticators.
            Daemon transports do not mint it. *)
+  -> ?embedded_history_session:Agent_protocol.Id.Session.t
+       (** Internal Embedded reader. Requires an isolated durable Operator_only
+           host and admits only Initialize and the selected bounded history read. *)
   -> unit
   -> (t, Agent_protocol.Error.t) result
 

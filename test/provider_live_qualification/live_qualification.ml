@@ -1675,6 +1675,7 @@ let open_host
              (B.OAuth.create
                 ~lease:(Provider_oauth_registry.lease oauth)
                 ~renewal:(Provider_oauth_registry.renewal oauth)))
+        ~login_modes:(fun _ -> [ DTO.Login_mode.Browser; Device ])
         ~start_login:(fun ~sw ~template:_ ~mode ->
           let result =
             match mode with

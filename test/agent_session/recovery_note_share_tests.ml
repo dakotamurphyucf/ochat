@@ -840,3 +840,147 @@ let%expect_test "same-Store Factory retains source ownership through bounded dis
   print_endline "real Store and Registry lease covers disclosure; escaped proof is closed";
   [%expect {| real Store and Registry lease covers disclosure; escaped proof is closed |}]
 ;;
+
+let%expect_test
+    "staging interruption stays private and full routing retains a committed reference"
+  =
+  let module Wire = P.Recovery_note_delivery_control in
+  let module Inbox = Store.Recovery_note_inbox in
+  with_actor_workspace (fun env workspace ->
+    Eio.Switch.run (fun sw ->
+      let storage =
+        Job_artifact_fixtures.create
+          ~server_id:(P.Session_ref.server_id recipient)
+          env
+          sw
+          (source_state workspace recipient)
+      in
+      new_session env sw workspace owner ~name:"delivery-source" (fun source _ journal ->
+        new_session env sw workspace recipient ~name:"delivery-target" (fun target _ _ ->
+          let attachment_id = R.attach source Owner_read_write in
+          let manager = access owner (owner_proof ()) ~attachment_id in
+          let note = create_note source manager in
+          let target = Shares.establish_target target ~check_owner |> protocol_ok in
+          let incarnation = Shares.target_incarnation target in
+          let recipient =
+            Wire.Recipient.of_json (S.Incarnation.to_json incarnation) |> protocol_ok
+          in
+          let wrong_recipient =
+            Wire.Recipient.create
+              ~session:other
+              ~nonce:(P.Id.Session_incarnation.create ())
+              ~generation:0
+            |> protocol_ok
+          in
+          assert (
+            Result.is_error
+              (Inbox.list
+                 storage.sessions
+                 ~handle:storage.session
+                 ~recipient:wrong_recipient
+                 ~now:timestamp));
+          let expires_at = later timestamp 5000 in
+          let list () =
+            Inbox.list storage.sessions ~handle:storage.session ~recipient ~now:timestamp
+            |> store_ok
+          in
+          let stage ~discard row =
+            match
+              Inbox.stage
+                storage.sessions
+                ~handle:storage.session
+                ~recipient
+                ~now:timestamp
+                ~discard
+                row
+            with
+            | Ok () -> ()
+            | Error Unavailable -> failwith "lost original fixture store"
+            | Error (Rejected error) -> protocol_ok (Error error)
+          in
+          let retains row =
+            Shares.retains_delivery source ~check_owner ~recipient:incarnation row
+            |> protocol_ok
+          in
+          let routed receipt =
+            Wire.Received.{ reference = S.Receipt.reference receipt; expires_at }
+          in
+          let deliver name ~prepare =
+            let expected_revision =
+              Shares.management_revision source ~access:manager ~check_owner
+              |> protocol_ok
+            in
+            Shares.deliver
+              source
+              ~access:manager
+              ~check_owner
+              ~target
+              ~key:(key name)
+              ~prepare
+              (request ~expected_revision ~expires_at note)
+          in
+          let before = R.count journal in
+          R.expect_error
+            Persistence_error
+            (deliver "origin" ~prepare:(fun receipt ->
+               stage ~discard:(fun _ -> false) (routed receipt);
+               Error
+                 (P.Error.create
+                    Persistence_error
+                    ~message:"fixture interruption after stage"
+                    ~retryable:true
+                    ())));
+          assert (Int.equal before (R.count journal));
+          assert (Int.equal (List.length (list ())) 1);
+          assert (not (List.exists (list ()) ~f:retains));
+          let prepare ~discard receipt =
+            stage ~discard (routed receipt);
+            Ok ()
+          in
+          let first =
+            deliver "origin" ~prepare:(prepare ~discard:(fun _ -> false)) |> protocol_ok
+          in
+          assert (
+            List.exists (list ()) ~f:(fun row ->
+              S.Reference.equal row.reference (S.Receipt.reference first) && retains row));
+          let missing = Wire.max_received - List.length (list ()) in
+          for index = 1 to missing do
+            let reference =
+              Wire.Share.Reference.create
+                owner
+                ~nonce:(P.Id.Session_incarnation.create ())
+                ~id:(Int64.of_int index)
+              |> protocol_ok
+            in
+            stage ~discard:(fun _ -> false) Wire.Received.{ reference; expires_at }
+          done;
+          assert (Int.equal (List.length (list ())) Wire.max_received);
+          let next =
+            deliver "next" ~prepare:(prepare ~discard:(fun row -> not (retains row)))
+            |> protocol_ok
+          in
+          let rows = list () in
+          assert (Int.equal (List.length rows) 2);
+          List.iter [ first; next ] ~f:(fun receipt ->
+            assert (
+              List.exists rows ~f:(fun row ->
+                S.Reference.equal row.reference (S.Receipt.reference receipt)
+                && retains row)));
+          let live = Shares.issued source ~access:manager ~check_owner |> protocol_ok in
+          assert (Int.equal (List.length live) 2);
+          let payload =
+            (Actor.state source |> protocol_ok).recovery_note_shares
+            |> Option.value_exn
+            |> S.to_json
+            |> protocol_ok
+            |> Fn.flip R.get "payload"
+          in
+          assert (D.Json.equal (R.get payload "grants") (`Array []));
+          assert (
+            not (String.is_substring (Jsonaf.to_string payload) ~substring:private_text))))));
+  print_endline
+    "interrupted stage invisible; retry and full-inbox cleanup preserve two canonical \
+     references";
+  [%expect
+    {| interrupted stage invisible; retry and full-inbox cleanup preserve two canonical references |}]
+;;

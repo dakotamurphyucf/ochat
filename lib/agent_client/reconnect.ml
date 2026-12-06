@@ -17,13 +17,27 @@ type policy =
 
 type packed_clock = Clock : _ Eio.Time.clock -> packed_clock
 
+type candidate =
+  { client : Connection.t
+  ; initialized_as : Agent_protocol.Initialize.Response.t option
+  }
+
+let fresh client = { client; initialized_as = None }
+let verified (client, initialized_as) = { client; initialized_as = Some initialized_as }
+
+let map_factory factory ~f =
+  Option.map factory ~f:(fun connect () -> Result.map (connect ()) ~f)
+;;
+
 type t =
   { sw : Eio.Switch.t
   ; clock : packed_clock
   ; sleep : float -> unit
-  ; reconnect : (unit -> (Connection.t, Agent_protocol.Error.t) result) option
+  ; reconnect : (unit -> (candidate, Agent_protocol.Error.t) result) option
   ; session_id : Agent_protocol.Id.Session.t
   ; mode : Agent_protocol.Session.attachment_mode
+  ; history_budget : Agent_protocol.History_budget.t option
+  ; max_inbound_event_bytes : int option
   ; policy : policy
   ; mutex : Eio.Mutex.t
   ; closed_signal : unit Eio.Promise.t
@@ -78,12 +92,27 @@ let initialized_identity connection =
     ~error:(interrupted "connection has no validated host identity")
 ;;
 
-let initialize connection =
+let initialize ?history_budget ?max_inbound_event_bytes connection =
   Session_handle.initialize
+    ~bounded_history:(Option.is_some history_budget)
+    ?max_inbound_event_bytes
     connection
     ~implementation_name:"ochat-agent-client"
     ~implementation_version:"dev"
   |> Result.map ~f:(fun _ -> ())
+;;
+
+let initialize_candidate ?history_budget ?max_inbound_event_bytes candidate =
+  let open Result.Let_syntax in
+  match candidate.initialized_as with
+  | None ->
+    let%bind () = initialize ?history_budget ?max_inbound_event_bytes candidate.client in
+    initialized_identity candidate.client
+  | Some expected ->
+    let%bind actual = initialized_identity candidate.client in
+    if phys_equal actual expected
+    then Ok expected
+    else Error (interrupted "connection initialization changed before session attach")
 ;;
 
 let current_handle t =
@@ -127,16 +156,21 @@ let attach_callbacks t =
   , fun failure -> report_error t failure )
 ;;
 
-let reconnect_once t connection ~force_snapshot =
+let reconnect_once t candidate ~force_snapshot =
+  let connection = candidate.client in
   let open Result.Let_syntax in
-  let%bind () = initialize connection in
+  let%bind initialized_as =
+    initialize_candidate
+      ?history_budget:t.history_budget
+      ?max_inbound_event_bytes:t.max_inbound_event_bytes
+      candidate
+  in
   let%bind () =
-    match Connection.initialization connection with
-    | Some initialized
-      when Agent_protocol.Id.Server.equal initialized.server_id t.host_id
-           && Agent_protocol.Id.Principal.equal initialized.principal.id t.principal_id ->
-      Ok ()
-    | Some _ | None ->
+    if
+      Agent_protocol.Id.Server.equal initialized_as.server_id t.host_id
+      && Agent_protocol.Id.Principal.equal initialized_as.principal.id t.principal_id
+    then Ok ()
+    else
       Error
         (Agent_protocol.Error.create
            Permission_denied
@@ -168,11 +202,13 @@ let reconnect_once t connection ~force_snapshot =
       ~sw:t.sw
       ~clock
       ~connection
+      ~initialized_as
       ~session_id:t.session_id
       ~mode:t.mode
       ?after_sequence
       ?reclaim_token
       ?previous_projection:(if force_snapshot then None else Some projection)
+      ?history_budget:t.history_budget
       ~on_update
       ~on_error
       ()
@@ -207,6 +243,18 @@ let connect t =
      | exn -> Error (interrupted ("reconnect failed: " ^ Exn.to_string exn)))
 ;;
 
+let attach_candidate t candidate ~force_snapshot =
+  let transferred = ref false in
+  Exn.protect
+    ~finally:(fun () ->
+      if not !transferred
+      then Eio.Cancel.protect (fun () -> Connection.close candidate.client))
+    ~f:(fun () ->
+      let result = reconnect_once t candidate ~force_snapshot in
+      transferred := Result.is_ok result;
+      result)
+;;
+
 let rec reconnect_until t attempt ~force_snapshot =
   if attempts_exhausted t.policy attempt
   then Error (interrupted "maximum reconnect attempts exhausted")
@@ -220,11 +268,10 @@ let rec reconnect_until t attempt ~force_snapshot =
         report_error t failure;
         reconnect_until t (attempt + 1) ~force_snapshot
       | Error _ as failure -> failure
-      | Ok connection ->
-        (match reconnect_once t connection ~force_snapshot with
-         | Ok handle -> Ok (connection, handle)
+      | Ok candidate ->
+        (match attach_candidate t candidate ~force_snapshot with
+         | Ok handle -> Ok (candidate.client, handle)
          | Error failure ->
-           Connection.close connection;
            if failure.retryable
            then (
              report_error t failure;
@@ -288,10 +335,12 @@ let validate_policy policy =
 let make
       ~sw
       ~clock
-      ~connection
+      ~candidate
       ~reconnect
       ~session_id
       ~mode
+      ~history_budget
+      ~max_inbound_event_bytes
       ~policy
       ~on_update
       ~on_status
@@ -299,15 +348,26 @@ let make
       build_handle
   =
   let open Result.Let_syntax in
+  let connection = candidate.client in
   let%bind () = validate_policy policy in
-  let%bind () = initialize connection in
-  let%bind identity = initialized_identity connection in
+  let max_inbound_event_bytes =
+    match max_inbound_event_bytes, history_budget with
+    | None, Some _ ->
+      Option.map (Connection.initialization connection) ~f:(fun response ->
+        response.limits.max_event_bytes)
+    | specified, _ -> specified
+  in
+  let%bind identity =
+    initialize_candidate ?history_budget ?max_inbound_event_bytes candidate
+  in
   let owner = ref None in
   let handle_update projection =
     Option.iter !owner ~f:(fun t -> install_projection t projection)
   in
   let handle_error failure = Option.iter !owner ~f:(fun t -> report_error t failure) in
-  let%bind handle = build_handle ~on_update:handle_update ~on_error:handle_error in
+  let%bind handle =
+    build_handle ~initialized_as:identity ~on_update:handle_update ~on_error:handle_error
+  in
   let closed_signal, closed_resolver = Eio.Promise.create () in
   let projection = Session_handle.projection handle in
   let t =
@@ -317,6 +377,8 @@ let make
     ; reconnect
     ; session_id
     ; mode
+    ; history_budget
+    ; max_inbound_event_bytes
     ; policy
     ; mutex = Eio.Mutex.create ()
     ; closed_signal
@@ -341,13 +403,15 @@ let make
   Ok t
 ;;
 
-let attach
+let attach_with_sources
       ~sw
       ~clock
-      ~connection
+      candidate
       ~reconnect
       ~session_id
       ~mode
+      ?history_budget
+      ?max_inbound_event_bytes
       ?(policy = default_policy)
       ?on_update
       ?on_status
@@ -357,21 +421,82 @@ let attach
   make
     ~sw
     ~clock
-    ~connection
+    ~candidate
     ~reconnect
     ~session_id
     ~mode
+    ~history_budget
+    ~max_inbound_event_bytes
     ~policy
     ~on_update
     ~on_status
     ~on_error
-    (fun ~on_update ~on_error ->
+    (fun ~initialized_as ~on_update ~on_error ->
        Session_handle.attach
          ~sw
          ~clock
-         ~connection
+         ~connection:candidate.client
+         ~initialized_as
          ~session_id
          ~mode
+         ?history_budget
+         ~on_update
+         ~on_error
+         ())
+;;
+
+let attach ~sw ~clock ~connection ~reconnect =
+  attach_with_sources
+    ~sw
+    ~clock
+    (fresh connection)
+    ~reconnect:(map_factory reconnect ~f:fresh)
+;;
+
+let attach_initialized ~sw ~clock ~connection ~reconnect ~session_id ~mode ?history_budget
+  =
+  attach_with_sources
+    ~sw
+    ~clock
+    (verified connection)
+    ~reconnect:(map_factory reconnect ~f:verified)
+    ~session_id
+    ~mode
+    ?history_budget
+    ?max_inbound_event_bytes:None
+;;
+
+let attach_observed_initialized
+      ~sw
+      ~clock
+      ~connection:(connection, initialized_as)
+      ~(request : Agent_protocol.Session_lifecycle.Observed_attach.t)
+      ?on_update
+      ?on_status
+      ?on_error
+      ()
+  =
+  let module A = Agent_protocol.Session_lifecycle.Observed_attach in
+  make
+    ~sw
+    ~clock
+    ~candidate:(verified (connection, initialized_as))
+    ~reconnect:None
+    ~session_id:(Agent_protocol.Session_ref.session_id (A.reference request))
+    ~mode:(A.Mode.attachment_mode request.mode)
+    ~history_budget:(Some request.history_budget)
+    ~max_inbound_event_bytes:None
+    ~policy:default_policy
+    ~on_update
+    ~on_status
+    ~on_error
+    (fun ~initialized_as ~on_update ~on_error ->
+       Session_handle.attach_observed
+         ~sw
+         ~clock
+         ~connection
+         ~initialized_as
+         ~request
          ~on_update
          ~on_error
          ())
@@ -419,9 +544,11 @@ let create
     { sw
     ; clock = Clock clock
     ; sleep = Eio.Time.sleep clock
-    ; reconnect
+    ; reconnect = map_factory reconnect ~f:fresh
     ; session_id
     ; mode
+    ; history_budget = None
+    ; max_inbound_event_bytes = None
     ; policy
     ; mutex = Eio.Mutex.create ()
     ; closed_signal
@@ -451,6 +578,24 @@ let session_ref t =
 ;;
 
 let session_id t = t.session_id
+
+let history_page t ~position =
+  let%bind.Result handle = current_handle t in
+  Session_handle.history_page handle ~position
+;;
+
+let command_observation t =
+  if Eio.Mutex.try_lock t.mutex
+  then
+    Exn.protect
+      ~finally:(fun () -> Eio.Mutex.unlock t.mutex)
+      ~f:(fun () ->
+        match t.closed, t.status with
+        | false, Connected -> Option.bind t.handle ~f:Session_handle.command_observation
+        | true, _ | false, (Reconnecting _ | Disconnected | Failed _) -> None)
+  else None
+;;
+
 let attachment t = Result.ok (current_handle t) |> Option.map ~f:Session_handle.attachment
 let reclaim_token t = Eio.Mutex.use_ro t.mutex (fun () -> t.reclaim_token)
 let projection t = Eio.Mutex.use_ro t.mutex (fun () -> t.projection)
@@ -478,6 +623,11 @@ let delete_history t ~expected_revision history_id =
 
 let cancel_operation t operation_id =
   with_handle t (fun handle -> Session_handle.cancel_operation handle operation_id)
+;;
+
+let execute_selected_control t ~guard ~attachment_id request =
+  with_handle t (fun handle ->
+    Session_handle.Selected_control.execute handle ~guard ~attachment_id request)
 ;;
 
 let respond_permission t ~permission_id ~permission_generation ~choice ~reason =
@@ -511,11 +661,13 @@ let mark_closed t =
 ;;
 
 let detach t =
-  let result = with_handle t Session_handle.detach in
-  mark_closed t;
-  Connection.close t.connection;
-  set_status t Disconnected;
-  result
+  match with_handle t Session_handle.detach with
+  | Error ({ code = Conflict; retryable = true; _ } as failure) -> Error failure
+  | result ->
+    mark_closed t;
+    Connection.close t.connection;
+    set_status t Disconnected;
+    result
 ;;
 
 let close t =
@@ -527,3 +679,11 @@ let close t =
 
 let pending_commands t = Connection.pending_commands t.connection
 let reconcile t pending = Connection.reconcile t.connection pending
+
+module Selected = Session_handle.Selected
+
+let select t ~still_selected =
+  let open Result.Let_syntax in
+  let%bind handle = current_handle t in
+  Selected.create handle ~still_selected
+;;

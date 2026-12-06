@@ -173,17 +173,22 @@ static int publish(int dir, const char *temp, const char *target, int replace) {
 #endif
 }
 
-/* fault: 1 before publication; 2 after publication before directory sync. */
+/* Tests can fail before publication, before directory sync, or abandon a reserved stage. */
 CAMLprim value ochat_private_write(value directory, value name, value data,
-                                   value replace_value, value fault_value) {
-  CAMLparam5(directory, name, data, replace_value, fault_value);
+                                   value replace_value, value options) {
+  CAMLparam5(directory, name, data, replace_value, options);
   int dir = Int_val(directory), replace = Bool_val(replace_value);
-  int fault = Int_val(fault_value), code = PS_UNAVAILABLE, fd = -1, published = 0;
+  int fault = Int_val(Field(options, 0)), code = PS_UNAVAILABLE, fd = -1, published = 0;
+  value stage = Field(options, 1);
+  int use_staging = Is_block(stage);
+  char *reserved = use_staging ? strdup(String_val(Field(stage, 0))) : NULL;
   size_t length = caml_string_length(data);
   char *filename = strdup(String_val(name)), *buffer = malloc(length ? length : 1);
   if (buffer && length) memcpy(buffer, String_val(data), length);
-  char temp[80] = {0}; int temp_owned = 0;
-  if (filename && buffer) {
+  char random_name[48] = {0};
+  const char *temp = use_staging ? reserved : random_name;
+  int temp_owned = 0;
+  if (filename && buffer && temp) {
     caml_enter_blocking_section();
     int existing = -1;
     code = validate_directory(dir);
@@ -192,17 +197,22 @@ CAMLprim value ochat_private_write(value directory, value name, value data,
       if (code == PS_OK) { close(existing); if (!replace) code = PS_EXISTS; }
       else if (code == PS_MISSING) code = PS_OK;
     }
-    if (code == PS_OK) {
+    if (code == PS_OK && !use_staging) {
       unsigned char random[16];
       if (random_bytes(random, sizeof(random)) != 0) code = error_code(errno);
       else {
-        memcpy(temp, ".ochat-private-", 15);
+        memcpy(random_name, ".ochat-private-", 15);
         static const char hex[] = "0123456789abcdef";
-        for (int i = 0; i < 16; i++) { temp[15 + 2*i] = hex[random[i] >> 4]; temp[16 + 2*i] = hex[random[i] & 15]; }
-        fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) code = error_code(errno);
-        else { temp_owned = 1; code = private_descriptor(fd, 0, NULL); }
+        for (int i = 0; i < 16; i++) {
+          random_name[15 + 2*i] = hex[random[i] >> 4];
+          random_name[16 + 2*i] = hex[random[i] & 15];
+        }
       }
+    }
+    if (code == PS_OK) {
+      fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (fd < 0) code = error_code(errno);
+      else { temp_owned = 1; code = private_descriptor(fd, 0, NULL); }
     }
     size_t offset = 0;
     while (code == PS_OK && offset < length) {
@@ -213,18 +223,24 @@ CAMLprim value ochat_private_write(value directory, value name, value data,
     }
     if (code == PS_OK && fsync(fd) != 0) code = error_code(errno);
     if (code == PS_OK && fault == 1) code = PS_UNAVAILABLE;
+    if (code == PS_OK && fault == 3 && use_staging) {
+      temp_owned = 0;
+      code = PS_UNAVAILABLE;
+    }
     if (code == PS_OK) {
-      if (publish(dir, temp, filename, replace) != 0) code = error_code(errno);
+      if (use_staging && !same_inode(dir, temp, fd)) code = PS_CORRUPT;
+      else if (publish(dir, temp, filename, replace) != 0) code = error_code(errno);
       else { published = 1; temp_owned = 0; }
     }
     if (code == PS_OK && fault == 2) code = PS_UNAVAILABLE;
     if (code == PS_OK && fsync(dir) != 0) code = error_code(errno);
-    if (temp_owned) unlinkat(dir, temp, 0);
+    if (temp_owned && (!use_staging || same_inode(dir, temp, fd))) unlinkat(dir, temp, 0);
     if (!published && fd >= 0) { close(fd); fd = -1; }
     caml_leave_blocking_section();
   }
   if (buffer) { clear_buffer(buffer, length); free(buffer); }
   free(filename);
+  free(reserved);
   CAMLreturn(tuple3(code, published, fd));
 }
 

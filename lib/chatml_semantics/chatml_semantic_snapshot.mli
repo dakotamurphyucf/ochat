@@ -157,6 +157,7 @@ module Error : sig
     | Invalid_location
     | Nonzero_point_range
     | Query_work_limit
+    | Invalid_reference_start
   [@@deriving sexp_of]
 end
 
@@ -239,6 +240,36 @@ val definitions_at
   -> checkpoint:(unit -> unit)
   -> (Symbol.t page fact, Error.t) Result.t
 
+module Binding_at : sig
+  type t =
+    | Resolved of Symbol.t
+    | Absent
+    | Ambiguous
+    | Unlocated
+    | Unchecked
+end
+
+(** Resolve actual parser/checker selections at a checked point. Repeated facts
+    for one binding agree. Tied distinct bindings remain ambiguous. *)
+val binding_at
+  :  t
+  -> Point.t
+  -> limits:Query_limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Binding_at.t, Error.t) Result.t
+
+(** Enumerate unique recorded uses of this snapshot-affine binding. The offset
+    counts sites in checker encounter order within this snapshot only. Scans under
+    the query work limit and retains at most the skipped and returned sites during
+    the request. *)
+val binding_references
+  :  t
+  -> Symbol_id.t
+  -> start:int
+  -> limits:Query_limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Captured.Location.t page, Error.t) Result.t
+
 val type_at
   :  t
   -> Point.t
@@ -260,6 +291,19 @@ val candidates
   -> limits:Query_limits.t
   -> checkpoint:(unit -> unit)
   -> (Binding.t page, Error.t) Result.t
+
+type configured_root =
+  | Admitted_root of Prepared.Module_id.t
+  | Shadowed_root
+  | No_configured_root
+
+val configured_root
+  :  t
+  -> Context.t
+  -> name:string
+  -> limits:Query_limits.t
+  -> checkpoint:(unit -> unit)
+  -> (configured_root, Error.t) Result.t
 
 val configured_modules
   :  t

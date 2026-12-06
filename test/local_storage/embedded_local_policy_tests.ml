@@ -732,7 +732,10 @@ let%test_module "bounded embedded local Developer policy" =
           match
             Agent_server.Embedded.open_local_host ~sw ~env ~local_policy:bad options
           with
-          | Error { code = Invalid_request; _ } -> ()
+          | Error { code = Configuration_invalid; message; retryable = false; _ }
+            when String.is_substring
+                   message
+                   ~substring:"developer.selections[].principals[].principal_id" -> ()
           | Error error -> raise_s [%sexp "unexpected bind failure", (error : P.Error.t)]
           | Ok host ->
             Agent_server.Embedded.close_host host;

@@ -107,6 +107,10 @@ let emit_public_entry output (entry : Public.t) =
      | Some header -> emit_header output header);
     emit_history_id output entry.id;
     Rendering.text output ">\n[Content redacted]\n</ochat-public-view>\n"
+  | Oversized _ ->
+    Rendering.text output "<ochat-public-view disclosure=\"oversized\"";
+    emit_history_id output entry.id;
+    Rendering.text output ">\n[Content exceeds history limit]\n</ochat-public-view>\n"
 ;;
 
 let emit_public output entries = List.iter entries ~f:(emit_public_entry output)

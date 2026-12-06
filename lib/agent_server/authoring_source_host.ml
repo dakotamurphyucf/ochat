@@ -535,29 +535,52 @@ let with_local_root context root ~actor ~checkpoint f =
     |> Result.bind ~f:Fn.id)
 ;;
 
-let list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll =
+let list_directory_with_owner
+      ?max_entries
+      ?(for_completion = false)
+      host
+      owner
+      ~policy
+      ~directory
+      ~poll
+  =
   let maximum =
     Int.min
       host.limits.max_browse_entries
       (Chatml_local_capture.Limits.directory_entries (Project.Policy.local_limits policy))
   in
   let maximum = Option.value_map max_entries ~default:maximum ~f:(Int.min maximum) in
+  let collect reversed ~name =
+    let member =
+      match directory with
+      | None -> name
+      | Some directory -> Path.to_string directory ^ "/" ^ name
+    in
+    match Path.create member with
+    | Error _ -> Ok reversed
+    | Ok member -> Ok ({ Entry.member } :: reversed)
+  in
   let entries =
-    Local.fold_directory
-      owner
-      ~directory
-      ~max_entries:maximum
-      ~init:[]
-      ~checkpoint:poll
-      ~f:(fun reversed ~name ->
-        let member =
-          match directory with
-          | None -> name
-          | Some directory -> Path.to_string directory ^ "/" ^ name
-        in
-        match Path.create member with
-        | Error _ -> Ok reversed
-        | Ok member -> Ok ({ Entry.member } :: reversed))
+    if for_completion
+    then
+      Local.fold_entries
+        owner
+        ~directory
+        ~max_entries:maximum
+        ~init:[]
+        ~checkpoint:poll
+        ~f:(fun reversed ~name ~kind ->
+          match kind with
+          | File | Directory -> collect reversed ~name
+          | Unknown | Unsupported -> Ok reversed)
+    else
+      Local.fold_directory
+        owner
+        ~directory
+        ~max_entries:maximum
+        ~init:[]
+        ~checkpoint:poll
+        ~f:collect
   in
   let open Result.Let_syntax in
   let%map entries, _ =
@@ -568,9 +591,9 @@ let list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll =
   List.sort (List.rev entries) ~compare:(fun a b -> Path.compare a.member b.member)
 ;;
 
-let list_directory_on_root context root ~actor ~directory ~checkpoint =
+let list_directory_on_root ?for_completion context root ~actor ~directory ~checkpoint =
   with_local_root context root ~actor ~checkpoint (fun owner ~policy ~poll ->
-    list_directory_with_owner context.host owner ~policy ~directory ~poll)
+    list_directory_with_owner ?for_completion context.host owner ~policy ~directory ~poll)
 ;;
 
 let read_local ?max_bytes context owner ~policy ~member ~poll =
@@ -1665,7 +1688,14 @@ module Document_context = struct
     let%bind () = check_current t ~actor in
     match t.root with
     | None -> Error Error.Unsupported_source_selection
-    | Some root -> list_directory_on_root t.common root ~actor ~directory ~checkpoint
+    | Some root ->
+      list_directory_on_root
+        ~for_completion:true
+        t.common
+        root
+        ~actor
+        ~directory
+        ~checkpoint
   ;;
 
   let close_and_wait t = close_context_and_wait t.common
@@ -1712,7 +1742,7 @@ let with_root_owner host ~actor ~root ~checkpoint f =
                         Roots.resolve roots ~base:None ~locator:prefix ~checkpoint:poll
                       with
                       | Error error -> Error (Error.Root error)
-                      | Ok cursor -> f (Roots.Cursor.owner cursor) ~policy ~poll)
+                      | Ok cursor -> f (Roots.Cursor.owner cursor) ~prefix ~policy ~poll)
                   |> Result.map_error ~f:(function
                     | `Roots error -> Error.Root error
                     | `Callback error -> error))
@@ -1724,11 +1754,53 @@ let with_root_owner host ~actor ~root ~checkpoint f =
     | Revoked error -> Error error)
 ;;
 
+let root_recovery_binding host ~fs ~issuer ~actor ~root ~checkpoint =
+  with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix ~policy:_ ~poll ->
+    let open Result.Let_syntax in
+    let bind retained credential =
+      Eio.Switch.run (fun sw ->
+        let reopened =
+          try Some (Eio.Path.open_dir ~sw Eio.Path.(fs / prefix)) with
+          | Eio.Io _ -> None
+        in
+        Option.bind reopened ~f:(fun directory ->
+          let observed =
+            Local.with_root
+              directory
+              ~max_path_components:(Local.path_component_limit owner)
+              ~checkpoint:poll
+              ~f:(fun fresh -> Local.recovery_identity fresh ~checkpoint:poll)
+            |> Result.ok
+            |> Option.join
+          in
+          match observed with
+          | Some current when String.equal retained current ->
+            poll ();
+            Agent_store.Session_store.Authoring_root_recovery.bind
+              issuer
+              ~credential
+              ~configured_root:prefix
+              ~directory:retained
+          | None | Some _ -> None))
+    in
+    match
+      Actor.recovery_credential root.Root.original_actor, Actor.recovery_credential actor
+    with
+    | Some original, Some credential when Chatml_source.Digest.equal original credential
+      ->
+      let%map retained =
+        Local.recovery_identity owner ~checkpoint:poll
+        |> Result.map_error ~f:(fun error -> Error.Local error)
+      in
+      Option.bind retained ~f:(fun retained -> bind retained credential)
+    | _ -> Ok None)
+;;
+
 let list_root_directory ?max_entries host ~actor ~root ~directory ~checkpoint =
   if Option.value_map max_entries ~default:false ~f:(fun value -> value < 0)
   then Error Error.Result_limit
   else
-    with_root_owner host ~actor ~root ~checkpoint (fun owner ~policy ~poll ->
+    with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix:_ ~policy ~poll ->
       list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll)
 ;;
 
@@ -1736,7 +1808,7 @@ let read_root_member ?max_bytes host ~actor ~root ~member ~checkpoint =
   if Option.value_map max_bytes ~default:false ~f:(fun value -> value <= 0)
   then Error Error.Result_limit
   else
-    with_root_owner host ~actor ~root ~checkpoint (fun owner ~policy ~poll ->
+    with_root_owner host ~actor ~root ~checkpoint (fun owner ~prefix:_ ~policy ~poll ->
       let maximum =
         Int.min
           host.limits.max_read_bytes
@@ -1746,7 +1818,10 @@ let read_root_member ?max_bytes host ~actor ~root ~member ~checkpoint =
       let open Result.Let_syntax in
       let%bind contents =
         Local.read owner ~member ~max_bytes:maximum ~checkpoint:poll
-        |> Result.map_error ~f:(fun error -> Error.Local error)
+        |> Result.map_error ~f:(fun error ->
+          match Local.Error.code error with
+          | Too_large -> Error.Result_limit
+          | _ -> Error.Local error)
       in
       let%bind id = Document_context.mint_source_id member in
       let%map source =

@@ -1,0 +1,6 @@
+(library
+ (name ochat_desktop_session)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (private_modules borrowed_admission session_intent session_view)
+ (libraries core eio eio.unix ochat.agent_protocol ochat.agent_client ochat.agent_server)
+ (preprocess (pps ppx_jane)))

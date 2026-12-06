@@ -34,6 +34,120 @@ let%expect_test "opaque identifiers are typed and deterministic generators are i
     invalid_request |}]
 ;;
 
+let%test_unit "context facts bind the committed cutoff and hide expired anchors" =
+  let module W = Recovery_context_facts in
+  let module R = Recovery_rollover_control in
+  let module Scope = Recovery_window.Scope in
+  let module Citation = Recovery_window.Citation in
+  let generator = deterministic_generator () in
+  let session =
+    Session_ref.create
+      ~server_id:(Id.Server.create_with generator)
+      ~session_id:(Id.Session.create_with generator)
+  in
+  let scope name =
+    Scope.create
+      ~session
+      ~generation:1
+      ~window:(Id.Context_window.of_string name |> ok_or_fail)
+    |> ok_or_fail
+  in
+  let previous = scope "win_previous" in
+  let successor = scope "win_successor" in
+  let request = W.create session ~generation:1 |> ok_or_fail in
+  let expected = R.Basis.create previous ~revision:2L |> ok_or_fail in
+  let basis = R.Basis.create successor ~revision:4L |> ok_or_fail in
+  let receipt =
+    R.Receipt.create
+      expected
+      (Committed { successor; cut_revision = 3L; quality = Checkpointed })
+    |> ok_or_fail
+  in
+  let citation =
+    Citation.create
+      previous
+      ~occurrence:(History.Id.of_string "4:test:1" |> ok_or_fail)
+      ~version:(Recovery_item_version.canonical History.Content_revision.zero)
+    |> ok_or_fail
+  in
+  let target = W.Target.create citation ~ordinal:0 ~excerpt:None |> ok_or_fail in
+  let view ~expired ~count ~target =
+    W.Reply.Available
+      { current = { basis; message_count = Some 0 }
+      ; previous = Some { scope = previous; expired; message_count = count }
+      ; commit = Some { receipt; target }
+      }
+  in
+  let valid =
+    W.Reply.create request (view ~expired:false ~count:(Some 1) ~target:(Some target))
+    |> ok_or_fail
+  in
+  let roundtrip = W.Reply.of_json (W.Reply.to_json valid) |> ok_or_fail in
+  assert (Result.is_ok (W.Reply.validate roundtrip ~request));
+  assert (
+    Result.is_error
+      (W.Reply.create request (view ~expired:true ~count:None ~target:(Some target))));
+  assert (
+    Result.is_error
+      (W.Reply.create request (view ~expired:true ~count:(Some 1) ~target:None)));
+  let foreign = W.create session ~generation:2 |> ok_or_fail in
+  assert (Result.is_error (W.Reply.validate roundtrip ~request:foreign))
+;;
+
+let%test_unit "retained lifecycle validates exact confirmation at every command ingress" =
+  let module L = Session_lifecycle in
+  let module D = L.Retained_delete in
+  let server_id = Id.Server.of_string "srv_retained_fixture" |> ok_or_fail in
+  let session_id = Id.Session.of_string "ses_retained_fixture" |> ok_or_fail in
+  let expected =
+    L.Expected.create
+      ~reference:(Session_ref.create ~server_id ~session_id)
+      ~generation:1
+      ~session_revision:10L
+      ~lifecycle_revision:L.Revision.one
+    |> ok_or_fail
+  in
+  let create confirmation idempotency_key =
+    D.create ~expected ~policy:Remove ~confirmation ~idempotency_key
+  in
+  let confirmation = Id.Session.to_string session_id in
+  let key = Idempotency_key.of_string "retain-delete-test" |> ok_or_fail in
+  let wrong = "ses_another_session" in
+  assert (Result.is_error (create wrong key));
+  assert (Result.is_error (create confirmation (Idempotency_key.t_of_sexp (Atom ""))));
+  let request = create confirmation key |> ok_or_fail in
+  let json = D.to_json request in
+  assert (Jsonaf.exactly_equal json (D.of_json json |> ok_or_fail |> D.to_json));
+  let wrong_json =
+    match json with
+    | `Object fields ->
+      `Object
+        (List.map fields ~f:(function
+           | "confirmation", _ -> "confirmation", `String wrong
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (
+    Result.is_error
+      (Command.of_method_and_params ~method_:D.method_name ~params:wrong_json));
+  let sexp = D.sexp_of_t request in
+  assert (Jsonaf.exactly_equal json (D.t_of_sexp sexp |> D.to_json));
+  let wrong_sexp =
+    match sexp with
+    | List fields ->
+      Sexp.List
+        (List.map fields ~f:(function
+           | Sexp.List [ Atom "confirmation"; _ ] ->
+             Sexp.List [ Atom "confirmation"; Atom wrong ]
+           | field -> field))
+    | Atom _ -> assert false
+  in
+  assert (
+    Result.is_error
+      (Result.try_with (fun () ->
+         Command.t_of_sexp (List [ Atom "Session_retained_delete"; wrong_sexp ]))))
+;;
+
 let%expect_test "version negotiation selects the highest compatible minor" =
   let version major minor =
     match Version.create ~major ~minor with
@@ -667,32 +781,46 @@ let architecture_methods =
   ; "session.inference_summary"
   ; "session.inference_observations"
   ; "session.attach"
+  ; "session.attach_observed"
   ; "session.detach"
   ; "session.renew_owner"
   ; "session.start"
   ; "session.update_metadata"
   ; "session.update_organization"
   ; "session.configuration_get"
+  ; "session.configuration_options"
   ; "session.configuration_update"
   ; "session.instructions_get"
   ; "session.instructions_refresh"
   ; "session.instructions_capture"
+  ; "session.instructions_preview"
   ; "session.instructions_activate"
   ; "session.instructions_remove"
   ; "session.stop"
   ; "session.cancel_operation"
   ; "session.run.start"
+  ; "session.run.fresh_query"
+  ; "session.run.start_fresh"
   ; "session.runs"
   ; "session.run"
+  ; "session.recovery.context_facts"
   ; "session.recovery.enable"
   ; "session.recovery.followup"
   ; "session.recovery.notes.inspect"
+  ; "session.recovery.notes.list_owned"
+  ; "session.recovery.notes.read_owned"
+  ; "session.recovery.notes.read_shared"
+  ; "session.recovery.notes.observe_recipient"
+  ; "session.recovery.notes.share_and_deliver"
+  ; "session.recovery.notes.list_issued"
+  ; "session.recovery.notes.list_received"
   ; "session.recovery.notes.revoke_share"
   ; "session.recovery.notes.share"
   ; "session.recovery.query"
   ; "session.recovery.read_asset"
   ; "session.recovery.read_text"
   ; "session.recovery.rollover"
+  ; "session.recovery.checkpoint_and_rollover"
   ; "session.recovery.status"
   ; "session.recovery.windows"
   ; "session.goals"
@@ -700,6 +828,8 @@ let architecture_methods =
   ; "session.goal.command"
   ; "session.goal.start"
   ; "session.goal.resume"
+  ; "session.goal.input_query"
+  ; "session.goal.submit_input"
   ; "session.recurrences"
   ; "session.recurrence"
   ; "session.recurrence.status"
@@ -720,6 +850,7 @@ let architecture_methods =
   ; "session.seed"
   ; "session.upgrade_prompt"
   ; "session.delete"
+  ; "session.retained_delete"
   ; "session.restore"
   ; "session.resume"
   ; "permission.list"
@@ -737,6 +868,7 @@ let architecture_methods =
   ; "ingress.submit"
   ; "authoring.capabilities"
   ; "authoring.roots"
+  ; "authoring.root.recovery"
   ; "authoring.host.list"
   ; "authoring.host.read"
   ; "authoring.context.open"
@@ -748,6 +880,7 @@ let architecture_methods =
   ; "authoring.document.replace"
   ; "authoring.document.close"
   ; "authoring.bundle.begin"
+  ; "authoring.bundle.read_begin"
   ; "authoring.bundle.chunk"
   ; "authoring.bundle.commit"
   ; "authoring.bundle.status"
@@ -760,18 +893,128 @@ let architecture_methods =
 ;;
 
 let%expect_test "every architecture method has request and result dispatch" =
-  let normalize = List.sort ~compare:String.compare in
-  let expected = normalize architecture_methods in
-  print_s
-    [%sexp
-      { method_count = (List.length expected : int)
-      ; requests =
-          (List.equal String.equal expected (normalize Command.supported_methods) : bool)
-      ; results =
-          (List.equal String.equal expected (normalize Method_result.supported_methods)
-           : bool)
-      }];
-  [%expect {| ((method_count 129) (requests true) (results true)) |}]
+  assert (not (List.contains_dup architecture_methods ~compare:String.compare));
+  let expected = String.Set.of_list architecture_methods in
+  let check dispatch methods =
+    let actual = String.Set.of_list methods in
+    let missing = Set.diff expected actual in
+    let extra = Set.diff actual expected in
+    let duplicate = List.find_a_dup methods ~compare:String.compare in
+    if not (Set.is_empty missing && Set.is_empty extra && Option.is_none duplicate)
+    then
+      print_s
+        [%sexp
+          { dispatch : string
+          ; missing : String.Set.t
+          ; extra : String.Set.t
+          ; duplicate : string option
+          }]
+  in
+  check "requests" Command.supported_methods;
+  check "results" Method_result.supported_methods;
+  print_s [%sexp { method_count = (Set.length expected : int) }];
+  [%expect {| ((method_count 148)) |}]
+;;
+
+let%test_unit
+    "fresh Run requires explicit authored input and binds reserved child evidence"
+  =
+  let module F = Fresh_run in
+  let generator = deterministic_generator () in
+  let server_id = Id.Server.create_with generator in
+  let session name =
+    Session_ref.create ~server_id ~session_id:(Id.Session.of_string name |> ok_or_fail)
+  in
+  let parent =
+    F.Parent.create ~session:(session "ses_fresh_parent") ~generation:2 |> ok_or_fail
+  in
+  let offer mode =
+    let revision = Id.Prompt_revision.create_with generator in
+    F.Offer.create
+      ~parent
+      ~parent_revision:revision
+      ~worker:"researcher"
+      ~capture_revision:revision
+      ~capture_sha256:(String.make 64 'a')
+      ~mode
+    |> ok_or_fail
+  in
+  let key = Idempotency_key.of_string "fresh-client-key" |> ok_or_fail in
+  let intent mode = F.Intent.create ~offer:(offer mode) ~key |> ok_or_fail in
+  let original = intent Workflow in
+  let request = F.Intent.to_json original in
+  assert (F.Intent.equal original (F.Intent.of_json request |> ok_or_fail));
+  let data =
+    match request with
+    | `Object fields -> fields
+    | _ -> assert false
+  in
+  let missing_input = `Object (List.Assoc.remove data ~equal:String.equal "input") in
+  assert (Result.is_error (F.Intent.of_json missing_input));
+  let changed = intent Single_turn in
+  assert (not (String.equal (F.Intent.digest original) (F.Intent.digest changed)));
+  let original = F.Receipt_query.of_intent original in
+  let reserved ~child = F.Receipt.create ~original ~child ~phase:Reserved in
+  let child = session "ses_fresh_child" in
+  let receipt = reserved ~child |> ok_or_fail in
+  assert (
+    F.Receipt.equal receipt (F.Receipt.of_json (F.Receipt.to_json receipt) |> ok_or_fail));
+  assert (Result.is_error (reserved ~child:parent.session));
+  assert (Result.is_error (F.Outcome.of_json (F.Outcome.to_json (Admitted receipt))));
+  let another = session "ses_fresh_other" in
+  assert (
+    not
+      (String.equal
+         (F.Receipt_query.child_run_digest original ~child)
+         (F.Receipt_query.child_run_digest original ~child:another)))
+;;
+
+let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =
+  let module W = Recovery_rollover_control in
+  let module Scope = Recovery_window.Scope in
+  let generator = deterministic_generator () in
+  let session =
+    Session_ref.create
+      ~server_id:(Id.Server.create_with generator)
+      ~session_id:(Id.Session.create_with generator)
+  in
+  let window = Id.Context_window.create_with generator in
+  let scope = Scope.create ~session ~generation:0 ~window |> ok_or_fail in
+  let expected = W.Basis.create scope ~revision:4L |> ok_or_fail in
+  let request : W.Checkpoint_request.t =
+    { expected
+    ; attachment_id = Id.Attachment.create_with generator
+    ; key = Idempotency_key.of_string "checkpoint-ordinary" |> ok_or_fail
+    }
+  in
+  let encoded = W.Checkpoint_request.to_json request in
+  assert (Result.is_ok (W.Checkpoint_request.of_json encoded));
+  (match encoded with
+   | `Object fields ->
+     assert (
+       Result.is_error
+         (W.Checkpoint_request.of_json (`Object (("force", `True) :: fields))))
+   | _ -> assert false);
+  let next_generator =
+    Id.Generator.create ~bytes:(fun length -> String.make length 'n')
+  in
+  let successor =
+    Scope.create
+      ~session
+      ~generation:0
+      ~window:(Id.Context_window.create_with next_generator)
+    |> ok_or_fail
+  in
+  let validate ~cut_revision quality =
+    let receipt =
+      W.Receipt.create expected (Committed { successor; cut_revision; quality })
+      |> ok_or_fail
+    in
+    W.Receipt.validate_checkpoint receipt ~request
+  in
+  assert (Result.is_ok (validate ~cut_revision:5L Checkpointed));
+  assert (Result.is_error (validate ~cut_revision:6L Checkpointed));
+  assert (Result.is_error (validate ~cut_revision:5L Archive_only_missing_checkpoint))
 ;;
 
 let%expect_test "note share management binds a closed receipt to its exact request" =
@@ -804,7 +1047,8 @@ let%expect_test "note share management binds a closed receipt to its exact reque
   assert (
     not
       (accepts_request
-         (nested "source"
+         (nested
+            "source"
             (`Object
                 [ "server_id", Id.Server.to_json server_id
                 ; "session_id", Id.Session.to_json session_id
@@ -834,6 +1078,38 @@ let%expect_test "note share management binds a closed receipt to its exact reque
   assert (Result.is_ok (W.Response.validate decoded ~request));
   assert (Result.is_error (W.Response.validate (response 1L 4L) ~request));
   assert (Result.is_error (W.Response.validate (response 2L 5L) ~request));
+  [%expect {| |}]
+;;
+
+let%expect_test "shared note read preserves exact UTF-8 and rejects changed selection" =
+  let module W = Recovery_note_shared_read in
+  let generator = deterministic_generator () in
+  let session_id = Id.Session.create_with generator in
+  let server_id = Id.Server.create_with generator in
+  let session = Session_ref.create ~server_id ~session_id in
+  let attachment_id = Id.Attachment.create_with generator in
+  let recipient generation =
+    W.Share.Source.create session ~attachment_id ~expected_generation:generation
+    |> ok_or_fail
+  in
+  let source =
+    Session_ref.create ~server_id ~session_id:(Id.Session.create_with generator)
+  in
+  let nonce = Id.Session_incarnation.create_with generator in
+  let reference = W.Share.Reference.create source ~nonce ~id:2L |> ok_or_fail in
+  let request = W.Request.{ recipient = recipient 3; reference } in
+  let text = "Handoff β\r\nCombining x́ and 👨‍👩‍👧‍👦" in
+  let reply = W.Reply.create request text |> ok_or_fail in
+  let decoded = W.Reply.of_json (W.Reply.to_json reply) |> ok_or_fail in
+  [%test_eq: string] text decoded.text;
+  assert (Result.is_ok (W.Reply.validate decoded ~request));
+  assert (
+    Result.is_error
+      (W.Reply.validate decoded ~request:{ request with recipient = recipient 4 }));
+  assert (Result.is_error (W.Reply.create request "\xff"));
+  assert (
+    Result.is_error
+      (W.Reply.create request (String.make (Recovery_note_read.max_note_bytes + 1) 'a')));
   [%expect {| |}]
 ;;
 
@@ -1335,6 +1611,7 @@ let%expect_test
           ; last_failure = None
           ; auth_epoch = None
           ; credential_revision = None
+          ; access = None
           }
         ]
     ; flows = []
@@ -1365,6 +1642,56 @@ let%expect_test
     |> ok_or_fail
   in
   assert (Jsonaf.exactly_equal (Command.params command) (Command.params decoded));
+  let binding_revision =
+    DTO.Binding_revision.of_string (String.make 64 'a') |> ok_or_fail
+  in
+  let observation =
+    DTO.Observation.create
+      ~server_id
+      ~profile
+      ~binding_revision
+      ~auth_epoch:None
+      ~credential_revision:None
+    |> ok_or_fail
+  in
+  let observed =
+    DTO.Observed_request.login observation ~mode:Device ~idempotency_key:key |> ok_or_fail
+  in
+  let observed = Command.Provider_observed observed in
+  let of_params = Command.of_method_and_params ~method_:(Command.method_name observed) in
+  let params = Command.params observed in
+  let decoded = of_params ~params |> ok_or_fail in
+  assert (Jsonaf.exactly_equal params (Command.params decoded));
+  let invalid =
+    match params with
+    | `Object members ->
+      `Object
+        (List.map members ~f:(function
+           | "observed", `Object fields ->
+             ( "observed"
+             , `Object
+                 (List.Assoc.add
+                    fields
+                    "credential_revision"
+                    (`String "unexpected")
+                    ~equal:String.equal) )
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (Result.is_error (of_params ~params:invalid));
+  let malformed =
+    match DTO.Observation.sexp_of_t observation with
+    | Sexp.List fields ->
+      Sexp.List
+        (List.map fields ~f:(function
+           | Sexp.List [ Atom "auth_epoch"; _ ] ->
+             Sexp.List [ Atom "auth_epoch"; List [ Atom "-1" ] ]
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (
+    Exn.does_raise (fun () ->
+      ignore (DTO.Observation.t_of_sexp malformed : DTO.Observation.t)));
   print_endline
     "login receipts contain references only; status and validated identifiers roundtrip";
   [%expect
@@ -1655,7 +1982,9 @@ let%expect_test "Schedule original provenance is immutable and wire-versioned" =
 
 let%test_unit "recovery pages have a cursor exactly when another page can be examined" =
   let module R = Recovery_history_page in
-  let token = Page.Cursor.of_string "opaque-test-cursor" |> ok_or_fail |> Page.Cursor.to_json in
+  let token =
+    Page.Cursor.of_string "opaque-test-cursor" |> ok_or_fail |> Page.Cursor.to_json
+  in
   List.iter
     [ "complete", false
     ; "source_unavailable", false
@@ -1669,7 +1998,7 @@ let%test_unit "recovery pages have a cursor exactly when another page can be exa
         let json =
           `Object
             [ "rows", `Array []
-            ; "next", (if has_cursor then token else `Null)
+            ; ("next", if has_cursor then token else `Null)
             ; "coverage", `String coverage
             ]
         in

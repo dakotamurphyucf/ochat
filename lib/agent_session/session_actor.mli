@@ -883,7 +883,9 @@ module Recovery_history_access : sig
   val list_native_windows
     :  native_read
     -> Agent_protocol.Page.Request.t
-    -> (Agent_protocol.Recovery_query.Summary.t Agent_protocol.Page.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_query.Summary.t Agent_protocol.Page.t
+         , Agent_protocol.Error.t )
+         result
 end
 
 (** Observes accepted State through this Actor's mailbox. May yield. The host
@@ -1506,7 +1508,8 @@ val validate_administration_basis
   -> (unit, Agent_protocol.Error.t) result
 
 val commit_reconciled_administration
-  :  t
+  :  ?check_before_commit:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> t
   -> command_audit:Document_schema.Document.t option
   -> attachment_id:Agent_protocol.Id.Attachment.t
   -> expected:Session_state.t
@@ -3724,6 +3727,29 @@ val attach_with_snapshot_and_command_audit
        , Agent_protocol.Error.t )
        result
 
+(** Bounded subscribed attachment admission runs with the exact prospective
+    snapshot and owner credential before the transition is persisted. The
+    callback must be nonyielding and must not perform effects. On rejection no
+    membership or lease change is installed. *)
+val attach_checked_with_snapshot
+  :  t
+  -> ?command_audit:Document_schema.Document.t
+  -> principal_id:Agent_protocol.Id.Principal.t option
+  -> reclaim_token:string option
+  -> mode:Agent_protocol.Session.attachment_mode
+  -> admit:
+       (Agent_protocol.Session.Attachment.t
+        -> Agent_protocol.Snapshot.t
+        -> reclaim_token:string option
+        -> (unit, Agent_protocol.Error.t) result)
+  -> unit
+  -> ( Agent_protocol.Session.Attachment.t
+       * Subscriber.t option
+       * Agent_protocol.Snapshot.t
+       * string option
+       , Agent_protocol.Error.t )
+       result
+
 val detach : t -> Agent_protocol.Id.Attachment.t -> (unit, Agent_protocol.Error.t) result
 
 val detach_with_command_audit
@@ -3923,6 +3949,33 @@ val read_goals
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> (Agent_protocol.Goal.t list, Agent_protocol.Error.t) result
 
+(** Current verified writer may read an exact offer or its own immutable
+    original receipt. No runtime is loaded by this operation. *)
+val goal_operator_input_query
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> session:Agent_protocol.Session_ref.t
+  -> Agent_protocol.Goal_operator_input.Query.t
+  -> (Agent_protocol.Goal_operator_input.Observation.t, Agent_protocol.Error.t) result
+
+(** Canonically admits the host-prepared user entry and its same-Run work
+    together. The supplied authority has a separate writer-admission guard and
+    host-owned run guard. [attempted] indicates the durable writer was invoked. *)
+val submit_goal_operator_input
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> authorize_run:
+       (Operator_authorization.t
+        -> Session_state.t
+        -> (unit, Agent_protocol.Error.t) result)
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> intent:Agent_protocol.Goal_operator_input.Intent.t
+  -> attempted:bool ref
+  -> Agent_protocol.History.entry
+  -> (Agent_protocol.Id.Operation.t option, Agent_protocol.Error.t) result
+
 (** The current guarded native route publishes prepared capacity evidence and
     admits only a pending rollover for the original foreground window. *)
 val context_remaining_native
@@ -3946,7 +3999,8 @@ val context_checkpoint_native
     The host binds transcript visibility and optional attachment to the original
     connection. This does not yield and can be repeated at transport release. *)
 val inspect_context_rollover
-  :  Resource_observation.t
+  :  ?checkpoint_control:bool
+  -> Resource_observation.t
   -> actor:Operator_authorization.t
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> authorize_writer:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
@@ -3963,6 +4017,15 @@ val publish_context_rollover
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> authorize_force:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> Agent_protocol.Recovery_rollover_control.Request.t
+  -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
+
+(** Admit the exact canonical-only ordinary checkpoint and roll over using the
+    original key. No automatic capacity policy or force authority is used. *)
+val publish_context_checkpoint_rollover
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
 (** Request under the current writer attachment. Force requires a separate
@@ -4125,7 +4188,9 @@ module Recovery_note_shares : sig
     -> access:Recovery_note_access.t
     -> check_owner:check_owner
     -> Agent_protocol.Recovery_note_share_control.Path.t option
-    -> (Agent_protocol.Recovery_note_share_control.Metadata.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_note_share_control.Metadata.t
+         , Agent_protocol.Error.t )
+         result
 
   (** Nonyielding final response check on this actor's creating domain. *)
   val check_management_now
@@ -4151,6 +4216,59 @@ module Recovery_note_shares : sig
     -> Recovery_note_share.create
     -> (Recovery_note_share.Receipt.t, Agent_protocol.Error.t) result
 
+  (** Stage private routing only for a freshly admitted source mutation, before
+      durable source commit. Exact receipt replay does not invoke [prepare]. *)
+  val deliver
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> target:target
+    -> key:Agent_protocol.Idempotency_key.t
+    -> prepare:(Recovery_note_share.Receipt.t -> (unit, Agent_protocol.Error.t) result)
+    -> Recovery_note_share.create
+    -> (Recovery_note_share.Receipt.t, Agent_protocol.Error.t) result
+
+  val current_target
+    :  actor
+    -> check_owner:check_owner
+    -> (target, Agent_protocol.Error.t) result
+
+  val target_incarnation : target -> Recovery_note_share.Incarnation.t
+  val check_target : target -> (unit, Agent_protocol.Error.t) result
+  val reader_incarnation : reader -> Recovery_note_share.Incarnation.t
+  val check_reader : reader -> (unit, Agent_protocol.Error.t) result
+
+  val incarnation
+    :  actor
+    -> check_owner:check_owner
+    -> (Recovery_note_share.Incarnation.t, Agent_protocol.Error.t) result
+
+  val issued
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> ( (Recovery_note_share.Incarnation.t
+         * Agent_protocol.Recovery_note_delivery_control.Issued.t)
+           list
+         , Agent_protocol.Error.t )
+         result
+
+  (** A false checked result proves the row cannot become visible. Errors
+      describe unknown custody and are never used for routing cleanup. *)
+  val retains_delivery
+    :  actor
+    -> check_owner:check_owner
+    -> recipient:Recovery_note_share.Incarnation.t
+    -> Agent_protocol.Recovery_note_delivery_control.Received.t
+    -> (bool, Agent_protocol.Error.t) result
+
+  val delivered_now
+    :  actor
+    -> check_owner:check_owner
+    -> reader:reader
+    -> Agent_protocol.Recovery_note_delivery_control.Received.t
+    -> (bool, Agent_protocol.Error.t) result
+
   val revoke
     :  actor
     -> access:Recovery_note_access.t
@@ -4166,6 +4284,37 @@ module Recovery_note_shares : sig
     -> access:Recovery_note_access.t
     -> check_owner:check_owner
     -> (reader, Agent_protocol.Error.t) result
+
+  (** Exact operator read requires an actual attachment of the current
+      recipient, including when it is read-only. Recheck on every disclosure. *)
+  val reader_for_selected_operator
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (reader, Agent_protocol.Error.t) result
+
+  (** Retain only one bounded note from an immutable indexed selection. The
+      caller must independently recheck the exact indexed ownership before
+      materializing, without a yield. The recipient and clock are checked here. *)
+  val select_indexed
+    :  Session_state.t
+    -> owner:Agent_protocol.Session_ref.t
+    -> reader:reader
+    -> now:(unit -> Agent_protocol.Timestamp.t)
+    -> Recovery_note_share.Reference.t
+    -> (disclosure, Agent_protocol.Error.t) result
+
+  val check_recipient
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (unit, Agent_protocol.Error.t) result
+
+  val recipient_reader
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (reader option, Agent_protocol.Error.t) result
 
   (** Fresh protected provider-input admission for this actual running foreground
       operation. Checks its physical current operation custody and original
@@ -6643,6 +6792,10 @@ module Causal_admission : sig
 
     val owner : t -> Agent_protocol.Session_ref.t
     val target : t -> Policy_cause_data.Goal_target.t
+
+    (** Compare the full native target captured by this route. This is
+        comparison data only and does not authenticate the route. *)
+    val matches_target : t -> Policy_cause_data.Goal_target.t -> bool
   end
 
   (** Factual source capture/current Controller observation/finite consume.

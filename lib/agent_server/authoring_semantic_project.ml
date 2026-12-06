@@ -24,6 +24,7 @@ let prepare
       ~env
       ~build_limits
       ~checked_template
+      ~diagnostic_repairs
       ~template_limits
       ~checkpoint
   =
@@ -106,6 +107,7 @@ let prepare
       ~checked
       ~snapshot
       ~policy:owner.Owner.analysis_policy
+      ~diagnostic_repairs
       ~checkpoint
     |> Result.map_error ~f:Authoring_semantic_error.wire
   in

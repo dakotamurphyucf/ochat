@@ -97,6 +97,7 @@ let server_config ~project_sources data_root =
     ; session_helpers = []
     ; authoring_packages = []
     ; authoring_budget = None
+    ; configuration_choices = None
     ; developer = None
     ; project_sources
     ; authoring_project_access = None
@@ -344,6 +345,7 @@ let embedded_repl_request dispatcher ~context ~max_request_bytes ~bound request 
     | Task_cancel_and_wait _
     | Reset_and_wait _
     | Close_and_wait _
+    | Close_observed_epoch_and_wait _
     | Watch _
     | Unwatch _ -> false
   in
@@ -478,10 +480,15 @@ let initialize connection =
         ; Agent_protocol.Developer_common.Features.events
         ; Agent_protocol.Developer_repl_wire.Features.repl
         ; Agent_protocol.Developer_repl_wire.Features.events
+        ; Agent_protocol.Developer_repl_wire.Features.close_observed_epoch
         ; Agent_protocol.Developer_trace_wire.Features.trace
         ; Agent_protocol.Recovery_query.Features.windows
         ; Agent_protocol.Recovery_rollover_control.feature
+        ; Agent_protocol.Recovery_rollover_control.checkpoint_feature
+        ; Agent_protocol.Recovery_context_facts.feature
         ; Agent_protocol.Recovery_followup.feature
+        ; Agent_protocol.Session_configuration_options.feature
+        ; Agent_protocol.Session.Upgrade_prompt_request.current_catalog_feature
         ]
       ~event_encodings:[ Json ]
       ~max_inbound_event_bytes:(16 * 1024 * 1024)
@@ -542,6 +549,7 @@ let attach connection ~mode session_id =
       ; requested_mode = mode
       ; subscribe = true
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key
       }
@@ -557,6 +565,46 @@ let cleanup_root env = function
   | Some path -> Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / path)
 ;;
 
+let configuration_diagnostics ~configuration diagnostics =
+  let message =
+    match diagnostics with
+    | [] -> "Check the " ^ configuration ^ " configuration."
+    | (diagnostic : Config.Diagnostic.t) :: remaining ->
+      let field ~fallback text =
+        if String.length text <= 280 && String.Utf8.is_valid text then text else fallback
+      in
+      let sentence ~fallback text =
+        let text = field ~fallback text |> String.strip in
+        if String.is_empty text
+        then fallback
+        else (
+          match text.[String.length text - 1] with
+          | '.' | '!' | '?' -> text
+          | _ -> text ^ ".")
+      in
+      let other =
+        match remaining with
+        | [] -> ""
+        | remaining ->
+          sprintf " %d other configuration problems found." (List.length remaining)
+      in
+      sprintf
+        "%s (%s): %s %s%s"
+        configuration
+        (field ~fallback:"entry" diagnostic.config_path)
+        (sentence ~fallback:"An entry is invalid." diagnostic.message)
+        (sentence ~fallback:"Review the file." diagnostic.remediation)
+        other
+  in
+  Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
+;;
+
+let load_local_policy ~env ~path =
+  Config_validator.Embedded_local.load_regular_file ~env ~path
+  |> Result.map_error
+       ~f:(configuration_diagnostics ~configuration:"Local Developer policy")
+;;
+
 let open_owned_host
       ~sw
       ~env
@@ -567,6 +615,8 @@ let open_owned_host
       ~event_capacity
       ~temporary_root
       ?local_policy
+      ?required_catalog_prompts
+      ?embedded_history_session
       ()
   =
   let open Result.Let_syntax in
@@ -589,7 +639,9 @@ let open_owned_host
       match temporary_root with
       | Some _ -> Ok (Agent_protocol.Id.Principal.create ())
       | None ->
-        Agent_store.Local_operator.load_or_create ~env store
+        (if Option.is_some embedded_history_session
+         then Agent_store.Local_operator.load_existing ~env store
+         else Agent_store.Local_operator.load_or_create ~env store)
         |> Result.map_error ~f:protocol_of_store
     in
     operator_id := Some id
@@ -603,9 +655,8 @@ let open_owned_host
     in
     let%map bound =
       Config_validator.Embedded_local.bind policy ~env ~operator_id:id
-      |> Result.map_error ~f:(fun diagnostics ->
-        Agent_protocol.Error.invalid_request
-          (Sexp.to_string_hum ([%sexp_of: Config.Diagnostic.t list] diagnostics)))
+      |> Result.map_error
+           ~f:(configuration_diagnostics ~configuration:"Local Developer policy")
     in
     bound_local := Some bound;
     bound
@@ -630,7 +681,9 @@ let open_owned_host
       ?home
       ?before_activation
       ?local_setup
+      ?required_catalog_prompts
       ~local_recovery_host
+      ?embedded_history_session
       ~process_start_identity:None
       ()
   in
@@ -693,10 +746,12 @@ let open_owned_host
   Embedded_host_cleanup.protect cleanup finish
 ;;
 
-let open_host
+let open_configured_host
       ~sw
       ~env
       ?(daemon_options = Daemon.default_options)
+      ?required_catalog_prompts
+      ?local_policy
       ~startup_mode
       ~config
       ~tool_dir
@@ -712,13 +767,241 @@ let open_host
       { daemon_options with startup_mode; extension_host = Embedded_durable }
     ~config
     ~tool_dir
-    ~home:(Some home)
+    ~home
     ~event_capacity
     ~temporary_root:None
+    ?required_catalog_prompts
+    ?local_policy
+    ()
+;;
+
+let open_host
+      ~sw
+      ~env
+      ?daemon_options
+      ~startup_mode
+      ~config
+      ~tool_dir
+      ~home
+      ~event_capacity
+      ()
+  =
+  open_configured_host
+    ~sw
+    ~env
+    ?daemon_options
+    ~startup_mode
+    ~config
+    ~tool_dir
+    ~home:(Some home)
+    ~event_capacity
     ()
 ;;
 
 let close_host host = Embedded_host_cleanup.close host.cleanup
+
+let with_host_owner host ~f =
+  let open Result.Let_syntax in
+  let%bind result = Embedded_host_cleanup.protect host.cleanup (fun () -> f host) in
+  close_host host;
+  Ok result
+;;
+
+let read_retained_history ~env ~home ~reference ~principal:expected_principal ~generation =
+  let module P = Agent_protocol in
+  let module Lifecycle = P.Session_lifecycle in
+  let unavailable () =
+    P.Error.create
+      Session_not_found
+      ~message:"The previous conversation is unavailable."
+      ~retryable:false
+      ()
+  in
+  let open Result.Let_syntax in
+  let%bind root = Local_storage.durable_root Default ~home:(Some home) in
+  let%bind root = Result.of_option root ~error:(unavailable ()) in
+  let data_root = Local_storage.Root.path root in
+  let exists =
+    match Eio.Path.kind ~follow:false Eio.Path.(Eio.Stdenv.fs env / data_root) with
+    | `Directory -> true
+    | _ | (exception Eio.Io _) -> false
+  in
+  if not exists
+  then Error (unavailable ())
+  else
+    Eio.Switch.run (fun sw ->
+      let config =
+        Config.
+          { version = current_version
+          ; source_file = Filename.concat data_root "embedded-server.sexp"
+          ; server = server_config ~project_sources:None data_root
+          ; workspaces = []
+          ; prompts = []
+          ; permission_profiles = []
+          ; manifest_grants = []
+          }
+      in
+      let session_id = P.Session_ref.session_id reference in
+      let%bind host =
+        open_owned_host
+          ~sw
+          ~env
+          ~daemon_options:
+            { Daemon.default_options with
+              startup_mode = Operator_only
+            ; extension_host = Embedded_durable
+            }
+          ~config
+          ~tool_dir:home
+          ~home:(Some home)
+          ~event_capacity:16
+          ~temporary_root:None
+          ~embedded_history_session:session_id
+          ()
+      in
+      with_host_owner host ~f:(fun host ->
+        let connection = host.connection in
+        let%bind initialized =
+          Result.of_option
+            (Agent_client.Connection.initialization connection)
+            ~error:(unavailable ())
+        in
+        if
+          (not
+             (P.Id.Server.equal initialized.server_id (P.Session_ref.server_id reference)))
+          || (not (P.Id.Principal.equal initialized.principal.id expected_principal))
+          || not (P.Principal.has_scope initialized.principal View_session_transcript)
+        then Error (unavailable ())
+        else (
+          let history =
+            P.History.Window_request.{ position = Tail 24; limit = 24; effective = false }
+          in
+          match
+            Agent_client.Connection.request
+              connection
+              (Session_get { session_id; history = Some history })
+          with
+          | Error _ as error -> error
+          | Ok (Session_get snapshot) ->
+            let fields = P.Public.Snapshot.fields snapshot in
+            (match fields.lifecycle with
+             | Some observation ->
+               let expected = Lifecycle.Observation.expected observation in
+               if
+                 P.Session_ref.equal reference (Lifecycle.Expected.reference expected)
+                 && Int.equal generation (Lifecycle.Expected.generation expected)
+                 && Lifecycle.Observation.matches_session observation fields.session
+                 && Lifecycle.Result.Status.equal
+                      (Lifecycle.Observation.status observation)
+                      Active
+                 && Lifecycle.Result.Admission.equal
+                      (Lifecycle.Observation.admission observation)
+                      Automatic
+                 && P.Session.equal_desired_state fields.session.desired_state Running
+               then Ok snapshot
+               else Error (unavailable ())
+             | None -> Error (unavailable ()))
+          | Ok _ -> Error (unavailable ()))))
+;;
+
+module Local_catalog = struct
+  type t =
+    { config : Config.t
+    ; home : string option
+    ; tool_dir : string
+    ; event_capacity : int
+    ; required_catalog_prompts : Agent_protocol.Id.Prompt_definition.t list
+    }
+
+  let configuration_error message =
+    Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
+  ;;
+
+  let invalid_config = configuration_diagnostics ~configuration:"Local catalog"
+
+  let create
+        ~env
+        ?project_sources
+        ?configuration_choices
+        ~(legacy : options)
+        ~prompts
+        ~workspaces
+        ()
+    =
+    let open Result.Let_syntax in
+    let%bind root = Local_storage.durable_root legacy.storage ~home:legacy.home in
+    let%bind root =
+      Result.of_option
+        root
+        ~error:(configuration_error "a local catalog requires a durable store")
+    in
+    let%bind () =
+      match project_sources with
+      | None -> Ok ()
+      | Some sources ->
+        Project_source_configuration.validate sources
+        |> Result.map_error ~f:(fun failure ->
+          configuration_error (Core.Error.to_string_hum failure))
+    in
+    let primary = config ~project_sources legacy (Local_storage.Root.path root) in
+    let%map config =
+      Config_validator.extend_local_catalog ~env primary ~prompts ~workspaces
+      |> Result.map_error ~f:invalid_config
+    in
+    { config = { config with server = { config.server with configuration_choices } }
+    ; home = legacy.home
+    ; tool_dir = legacy.tool_dir
+    ; event_capacity = legacy.event_capacity
+    ; required_catalog_prompts = []
+    }
+  ;;
+
+  let load ~env ?project_sources ~legacy ~path () =
+    let open Result.Let_syntax in
+    let%bind workspaces, prompts, configuration_choices =
+      Config_validator.load_local_catalog_with_choices ~env ~path
+      |> Result.map_error ~f:invalid_config
+    in
+    let%map catalog =
+      create ~env ?project_sources ?configuration_choices ~legacy ~prompts ~workspaces ()
+    in
+    let required_catalog_prompts =
+      List.filter_map prompts ~f:(fun prompt ->
+        if prompt.Config.Prompt.enabled
+        then Some (Catalog_identity.prompt_definition prompt.id)
+        else None)
+    in
+    { catalog with required_catalog_prompts }
+  ;;
+
+  let with_host t ~sw ~env ?daemon_options ?local_policy ~f () =
+    let open Result.Let_syntax in
+    let%bind () =
+      if Option.is_some local_policy && Option.is_some t.config.server.project_sources
+      then
+        Error
+          (configuration_error
+             "Local policy and separate project sources cannot both be configured.")
+      else Ok ()
+    in
+    let%bind host =
+      open_configured_host
+        ~sw
+        ~env
+        ?daemon_options
+        ?local_policy
+        ~required_catalog_prompts:t.required_catalog_prompts
+        ~startup_mode:On_demand
+        ~config:t.config
+        ~tool_dir:t.tool_dir
+        ~home:t.home
+        ~event_capacity:t.event_capacity
+        ()
+    in
+    with_host_owner host ~f
+  ;;
+end
+
 let host_connection host = host.connection
 let host_principal host = host.principal
 let host_connection_authority host = host.connection_authority ()
@@ -1151,9 +1434,7 @@ let with_local_host
       ?authoring_budget
       options
   in
-  let%bind result = Embedded_host_cleanup.protect host.cleanup (fun () -> f host) in
-  close_host host;
-  Ok result
+  with_host_owner host ~f
 ;;
 
 let start

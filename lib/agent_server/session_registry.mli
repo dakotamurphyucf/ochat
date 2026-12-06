@@ -46,6 +46,16 @@ end
 
 type t
 
+type recovery_admission =
+  Agent_store.Session_store.Handle.t
+  -> read_state:(unit -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
+  -> (unit, Agent_protocol.Error.t) result
+
+type recovery_loader =
+  ?before_recovery:recovery_admission
+  -> Agent_store.Session_index.Entry.t
+  -> (Recovered.t, Agent_protocol.Error.t) result
+
 type stats =
   { loaded : int
   ; indexed : int
@@ -65,6 +75,11 @@ val install_recovery_loader
   :  t
   -> (Agent_store.Session_index.Entry.t -> (Recovered.t, Agent_protocol.Error.t) result)
   -> unit
+
+(** The guarded loader invokes [before_recovery] with the locked durable handle
+    and read-only access to its recovered journal state, before activation,
+    repair or replacement. An error retires that handle. *)
+val install_guarded_recovery_loader : t -> recovery_loader -> unit
 
 (** Compatibility adapter for genuinely ordinary recovered entries. Metadata-only
     recovery must use [install_recovery_loader]; projecting its entry here would
@@ -99,6 +114,18 @@ val read_state
   -> authorize:(Agent_protocol.Session.t -> (unit, Agent_protocol.Error.t) result)
   -> Agent_protocol.Id.Session.t
   -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result
+
+(** Read a retained state and return a nonyielding release check on the owner
+    Eio domain. The proof fences changed loaded resources and indexed bindings.
+    The caller must separately recheck its current authentication and disclosure
+    policy at the actual output boundary. Reading does not activate the session. *)
+val read_state_with_release
+  :  t
+  -> authorize:(Agent_protocol.Session.t -> (unit, Agent_protocol.Error.t) result)
+  -> Agent_protocol.Id.Session.t
+  -> ( Agent_session.Session_state.t * (unit -> (unit, Agent_protocol.Error.t) result)
+       , Agent_protocol.Error.t )
+       result
 
 module Read_origin : sig
   type t =
@@ -169,6 +196,17 @@ val with_indexed_retention_read
   -> f:(Agent_store.Session_index.Entry.t -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
 
+(** Read one current, unarchived indexed entry without loading an Actor. The
+    callback runs outside the registry mutex under a read lease. The final
+    nonyielding guard rejects changed or replaced index bindings, concurrent
+    lifecycle work, pending cleanup and shutdown. It must guard delivery of
+    private data derived from this exact retained observation. *)
+val read_indexed_checked
+  :  t
+  -> Agent_protocol.Id.Session.t
+  -> f:(Agent_store.Session_index.Entry.t -> ('a, Agent_protocol.Error.t) result)
+  -> ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
 (** Same immutable authorization/IO boundary as [read_state]. Loaded state and
     transient calls are captured atomically in one mailbox turn; stored reads
     advertise Unavailable rather than inventing empty live-call state. *)
@@ -225,6 +263,15 @@ val is_closing : t -> bool
     never reinstalled. *)
 val load : t -> Agent_protocol.Id.Session.t -> (entry, Agent_protocol.Error.t) result
 
+(** Fail fast if this session is reserved, verify the current loaded owner and
+    exclude retirement for the callback. Never load an indexed session here.
+    Callers must authorize the connection's attachment separately. *)
+val with_loaded_lifecycle
+  :  t
+  -> Agent_protocol.Id.Session.t
+  -> (entry -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 (** Retain a loaded entry for one bounded read, lazily reconstructing an indexed
     session without loading its execution runtime. Wait cancellably for existing
     per-ID lifecycle admission, then recheck membership and shutdown. The callback
@@ -241,6 +288,21 @@ val with_loaded_read
   -> Agent_protocol.Id.Session.t
   -> (entry -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
+
+(** Keep this ID reserved from indexed admission through the actor attachment.
+    The index is checked before invoking the loader. The installed loader repeats
+    the check on its durable owner before commencing recovery. The loaded
+    operation must still qualify the binding and the actor's prepared state. A
+    specialized recovery function must honor the same pre-recovery check. *)
+val with_observed_attach
+  :  ?recover:recovery_loader
+  -> t
+  -> Agent_protocol.Id.Session.t
+  -> check_indexed:
+       (Agent_store.Session_index.Entry.t -> (unit, Agent_protocol.Error.t) result)
+  -> before_recovery:recovery_admission
+  -> (entry -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
 
 (** Retain the exact loaded Actor, Owner and Handle for work in its quiescent
     Actor callback. Admission is fail-fast and provides per-ID exclusion from

@@ -158,6 +158,7 @@ let interactive env provider ~sw ~environment ~cwd ~prompt_file ~store approval 
            ; requested_mode = Read_write
            ; subscribe = true
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = key "headless-approval-attach"
            })

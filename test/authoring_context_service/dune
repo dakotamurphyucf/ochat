@@ -2,11 +2,13 @@
  (name authoring_context_service_tests)
  (modules service_tests foundation_tests analysis_tests assistance_tests)
  (libraries
+  agent_server_test_support
   core
   eio
   eio.unix
   eio_main
   mirage-crypto-rng.unix
+  ochat.agent_client
   ochat.agent_server
   ochat.agent_store
   ochat.agent_protocol

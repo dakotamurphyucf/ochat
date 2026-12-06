@@ -39,6 +39,7 @@ module Catalog = Recovery_notes.Catalog
 
 type recipe =
   | Owner_selection of P.Id.Principal.t
+  | Canonical_only of P.Id.Principal.t
   | Authored of Recovery_authored_checkpoint.t
 [@@deriving equal, sexp_of]
 
@@ -50,20 +51,26 @@ type t =
   }
 [@@deriving equal, sexp_of]
 
-let validate_notes notes =
+let validate_notes notes ~recipe =
   let compare (a : Catalog.selection) (b : Catalog.selection) =
     Catalog.Note_id.compare a.id b.id
   in
   if
-    List.is_empty notes
+    (match recipe with
+     | Canonical_only _ -> not (List.is_empty notes)
+     | Owner_selection _ | Authored _ -> List.is_empty notes)
     || Stdlib.List.compare_length_with notes Catalog.max_notes > 0
     || List.contains_dup notes ~compare
   then invalid "invalid rollover checkpoint note selection"
   else Ok ()
 ;;
 
+let within_member_bound history =
+  Stdlib.List.compare_length_with history Recovery_window_record.max_members <= 0
+;;
+
 let history_digest history =
-  if Stdlib.List.compare_length_with history Recovery_window_record.max_members > 0
+  if not (within_member_bound history)
   then invalid "rollover checkpoint history exceeds the recovery window bound"
   else (
     let json = `Array (List.map history ~f:P.History.entry_to_json) in
@@ -77,25 +84,29 @@ let history_digest history =
 ;;
 
 let check_notes expected notes ~catalog ~recipe =
-  match catalog with
-  | Some catalog
-    when P.Session_ref.equal
-           (Catalog.owner catalog)
-           (Scope.session expected.Expected.scope)
-         && (match recipe with
-             | Owner_selection _ -> true
-             | Authored binding ->
-               Catalog.Catalog_revision.equal
-                 binding.catalog_revision
-                 (Catalog.revision catalog))
-         && List.for_all notes ~f:(fun note -> Result.is_ok (Catalog.read catalog note))
-    -> Ok ()
-  | Some _ | None -> conflict "rollover checkpoint notes are unavailable"
+  match recipe with
+  | Canonical_only _ -> validate_notes notes ~recipe
+  | Owner_selection _ | Authored _ ->
+    (match catalog with
+     | Some catalog
+       when P.Session_ref.equal
+              (Catalog.owner catalog)
+              (Scope.session expected.Expected.scope)
+            && (match recipe with
+                | Owner_selection _ -> true
+                | Canonical_only _ -> false
+                | Authored binding ->
+                  Catalog.Catalog_revision.equal
+                    binding.catalog_revision
+                    (Catalog.revision catalog))
+            && List.for_all notes ~f:(fun note ->
+              Result.is_ok (Catalog.read catalog note)) -> Ok ()
+     | Some _ | None -> conflict "rollover checkpoint notes are unavailable")
 ;;
 
 let capture expected ~history ~catalog ~notes ~recipe =
   let open Result.Let_syntax in
-  let%bind () = validate_notes notes in
+  let%bind () = validate_notes notes ~recipe in
   let%bind () = check_notes expected notes ~catalog ~recipe in
   let%map through_history = history_digest history in
   { expected; through_history; notes; recipe }
@@ -105,16 +116,38 @@ let expected t = t.expected
 let recipe t = t.recipe
 let notes t = t.notes
 
-let check_contents t ~history ~catalog =
+let check_history t history =
   let open Result.Let_syntax in
-  let%bind () = check_notes t.expected t.notes ~catalog ~recipe:t.recipe in
   let%bind current = history_digest history in
   if Chatml_source.Digest.equal current t.through_history
   then Ok ()
   else conflict "rollover checkpoint covers different canonical history"
 ;;
 
+let verify_archived_history t history =
+  let open Result.Let_syntax in
+  let%bind covered =
+    match t.recipe with
+    | Authored binding ->
+      if Stdlib.List.compare_length_with history binding.covered_rows < 0
+      then conflict "rollover archive does not contain the attested checkpoint prefix"
+      else Ok (List.take history binding.covered_rows)
+    | _ -> Ok history
+  in
+  let%map () = check_history t covered in
+  covered
+;;
+
+let check_contents t ~history ~catalog =
+  let open Result.Let_syntax in
+  let%bind () = check_notes t.expected t.notes ~catalog ~recipe:t.recipe in
+  check_history t history
+;;
+
 let recipe_to_json = function
+  | Canonical_only principal ->
+    `Object
+      [ "kind", `String "canonical_only"; "principal", P.Id.Principal.to_json principal ]
   | Owner_selection principal ->
     `Object
       [ "kind", `String "owner_selection"; "principal", P.Id.Principal.to_json principal ]
@@ -130,6 +163,9 @@ let recipe_of_json json =
   let%bind fields = J.fields json in
   let%bind kind = J.required_as fields "kind" J.string in
   match kind with
+  | "canonical_only" ->
+    let%map principal = J.required_as fields "principal" P.Id.Principal.of_json in
+    Canonical_only principal
   | "owner_selection" ->
     let%map principal = J.required_as fields "principal" P.Id.Principal.of_json in
     Owner_selection principal
@@ -185,6 +221,6 @@ let of_json json =
   in
   let%bind notes = J.required_as fields "notes" notes_of_json in
   let%bind recipe = J.required_as fields "recipe" recipe_of_json in
-  let%map () = validate_notes notes in
+  let%map () = validate_notes notes ~recipe in
   { expected; through_history; notes; recipe }
 ;;

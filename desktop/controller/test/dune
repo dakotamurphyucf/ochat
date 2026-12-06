@@ -1,0 +1,55 @@
+(executable
+ (name session_controller_test)
+ (modules session_controller_test)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  eio
+  eio_main
+  mirage-crypto-rng.unix
+  agent_server_test_support
+  ochat.history_entry
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat_desktop_session)
+ (preprocess (pps ppx_jane)))
+
+(executable
+ (name local_catalog_test)
+ (modules local_catalog_test)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  eio
+  eio_main
+  mirage-crypto-rng.unix
+  agent_server_test_support
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat_desktop_session)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-local-catalog)
+ ; Keep the comparison output out of @all.
+ (deps local_catalog_test.exe local_catalog.expected)
+ (action
+  (no-infer
+   (progn
+    (with-stdout-to
+     local_catalog.output
+     (run %{exe:local_catalog_test.exe}))
+    (diff local_catalog.expected local_catalog.output)))))
+
+(rule
+ (alias desktop-session-controller)
+ (deps session_controller_test.exe session_controller.expected)
+ (action
+  (no-infer
+   (progn
+    (with-stdout-to session_controller.output (run %{exe:session_controller_test.exe}))
+    (diff session_controller.expected session_controller.output)))))

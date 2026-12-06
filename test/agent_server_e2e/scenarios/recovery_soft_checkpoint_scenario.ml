@@ -86,15 +86,18 @@ let check_candidate actor request =
   let state = A.Session_actor.state actor |> ok in
   let opportunity = opportunity state |> Option.value_exn in
   let claim = Opportunity.claim opportunity in
-  require
-    (Option.is_some (Opportunity.attempt opportunity))
-    "physical request crossed without the accepted offer";
+  let attempt =
+    match Opportunity.attempt opportunity with
+    | Some attempt -> attempt
+    | None -> Fixture.fail "physical request crossed without the accepted offer"
+  in
   require
     (Option.is_none (Opportunity.outcome opportunity))
     "checkpoint outcome predated provider response";
   match claim.decision with
   | Offer (Create_note { catalog; path }) ->
     ( claim
+    , attempt
     , `Object
         [ "kind", `String "create"
         ; "path", `String (Catalog.Note_path.to_string path)
@@ -159,8 +162,8 @@ let committed_checkpoint (state : A.Session_state.t) ~predecessor =
     else None)
 ;;
 
-let verify_result state ~(claim : Opportunity.Claim.t) ~create =
-  let same_window = Scope.equal (active_scope state) claim.expected.scope in
+let verify_result state ~(claim : Opportunity.Claim.t) ~attempt ~create =
+  let same_window = Scope.equal (active_scope state) (Opportunity.Claim.scope claim) in
   let stored_opportunity = opportunity state in
   let outcome = Option.bind stored_opportunity ~f:Opportunity.outcome in
   let matches =
@@ -190,32 +193,64 @@ let verify_result state ~(claim : Opportunity.Claim.t) ~create =
       require
         (String.equal (Catalog.Content.to_string content) private_body)
         "committed note differed from the selected private content";
-      let proof =
+      let checkpoint =
         if same_window
-        then
-          A.Recovery_checkpoint_cut.opportunity_checkpoint
-            state
-            (Option.value_exn stored_opportunity)
-          |> Option.value_exn
+        then (
+          let checkpoint =
+            Option.bind state.recovery_rollover ~f:Ledger.checkpoint |> Option.value_exn
+          in
+          let covered =
+            Ledger.Checkpoint.verify_archived_history
+              checkpoint
+              state.conversation.canonical_history
+            |> ok
+          in
+          Ledger.Checkpoint.check_contents
+            checkpoint
+            ~history:covered
+            ~catalog:(Some catalog)
+          |> ok;
+          checkpoint)
         else (
-          match committed_checkpoint state ~predecessor:claim.expected.scope with
-          | Checkpointed checkpoint ->
-            (match Ledger.Checkpoint.recipe checkpoint with
-             | Authored authored -> authored
-             | Owner_selection _ ->
-               Fixture.fail "committed cut lost authored checkpoint provenance")
+          match
+            committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim)
+          with
+          | Checkpointed checkpoint -> checkpoint
           | Archive_only _ -> Fixture.fail "committed cut lost its checkpoint")
       in
+      let proof = Ledger.Checkpoint.authored_note checkpoint |> Option.value_exn in
+      let module Inference = A.Inference_ledger in
+      let handle =
+        Inference.find state.inference_ledger ~ordinal:proof.attempt_ordinal
+        |> Option.value_exn
+        |> Inference.Row.handle
+      in
       require
-        (Option.exists proof.soft_note ~f:(fun authored ->
-           P.Id.Operation.equal authored.opportunity claim.id
-           && Catalog.equal_selection authored.created note.selection))
-        "checkpoint did not bind the actual immutable creation receipt"
+        (P.Id.Operation.equal proof.opportunity claim.id
+         && Catalog.equal_selection proof.selection note.selection
+         && P.Id.Operation.equal proof.owner claim.owner
+         && P.Id.Principal.equal proof.principal claim.principal
+         && Option.equal
+              P.Id.Operation.equal
+              (Some claim.owner)
+              (Inference.Handle.operation_id handle)
+         && Option.is_none (Inference.Handle.invocation_id handle)
+         && Opportunity.Attempt_id.equal attempt (Inference.Handle.accounting_id handle))
+        "checkpoint did not bind the actual immutable creation receipt and accepted \
+         attempt";
+      (match outcome with
+       | Some (Checkpointed { invocation; attempt_ordinal }) ->
+         require
+           (P.Id.Invocation.equal proof.invocation invocation
+            && Int64.equal proof.attempt_ordinal attempt_ordinal)
+           "retained checkpoint outcome did not identify its published note invocation"
+       | None -> ()
+       | _ -> Fixture.fail "authored checkpoint has no successful outcome")
     | _ -> Fixture.fail "single checkpoint opportunity wrote an unexpected note set")
   else (
     if not same_window
     then (
-      match committed_checkpoint state ~predecessor:claim.expected.scope with
+      match committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim) with
       | Archive_only _ -> ()
       | Checkpointed _ -> Fixture.fail "ineligible response produced a checkpoint");
     require (List.is_empty (safe_catalog state)) "ineligible response changed local notes";
@@ -242,7 +277,7 @@ let run env environment =
          let start = Provider.request_count provider in
          ignore (send handle : P.Method_result.Send_message.t);
          let request = Provider.await_request provider env start in
-         let claim, args = check_candidate actor request in
+         let claim, attempt, args = check_candidate actor request in
          let at_candidate = !preparations in
          require (at_candidate >= 2) "checkpoint candidate skipped real local preparation";
          let id = "soft-note-cut" in
@@ -271,7 +306,8 @@ let run env environment =
                let state = A.Session_actor.state actor |> ok in
                if
                  !preparations > at_candidate
-                 && (not (Scope.equal claim.expected.scope (active_scope state)))
+                 && (not
+                       (Scope.equal (Opportunity.Claim.scope claim) (active_scope state)))
                  && Option.is_none state.active_operation
                then Some None
                else None)
@@ -280,7 +316,7 @@ let run env environment =
            (!preparations > at_candidate)
            "worker reused the old prepared request after checkpoint settlement";
          let settled = A.Session_actor.state actor |> ok in
-         verify_result settled ~claim ~create;
+         verify_result settled ~claim ~attempt ~create;
          Option.iter next ~f:(fun fresh ->
            require
              (not (Reminder.has_entry fresh ~role:"user" ~substring:guidance))
@@ -288,7 +324,7 @@ let run env environment =
            require
              (Set.mem (Checkpoint.tools fresh) "context_remaining")
              "fresh ordinary request silently retained checkpoint-only capabilities";
-           if Scope.equal claim.expected.scope (active_scope settled)
+           if Scope.equal (Opportunity.Claim.scope claim) (active_scope settled)
            then (
              if create
              then
@@ -445,7 +481,7 @@ let run_lost_accept env environment =
        let saved = opportunity restored |> Option.value_exn in
        let claim = Opportunity.claim saved in
        require
-         (Scope.equal claim.expected.scope (active_scope restored)
+         (Scope.equal (Opportunity.Claim.scope claim) (active_scope restored)
           && Option.exists
                (Opportunity.attempt saved)
                ~f:(Opportunity.Attempt_id.equal original))
@@ -460,7 +496,7 @@ let run_lost_accept env environment =
            | None ->
              let state = A.Session_actor.state actor |> ok in
              if
-               (not (Scope.equal claim.expected.scope (active_scope state)))
+               (not (Scope.equal (Opportunity.Claim.scope claim) (active_scope state)))
                && Option.is_none state.active_operation
              then Some None
              else None)
@@ -474,7 +510,7 @@ let run_lost_accept env environment =
            "reopened submission replayed the old checkpoint guidance";
          Provider.reply_summary request "Done.");
        let state = Reminder.await_inactive env actor in
-       if Scope.equal claim.expected.scope (active_scope state)
+       if Scope.equal (Opportunity.Claim.scope claim) (active_scope state)
        then (
          let retained = opportunity state |> Option.value_exn in
          require
@@ -488,7 +524,9 @@ let run_lost_accept env environment =
                  (Some Interrupted))
            "replayed local opportunity was not settled once as interrupted")
        else (
-         match committed_checkpoint state ~predecessor:claim.expected.scope with
+         match
+           committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim)
+         with
          | Archive_only _ -> ()
          | Checkpointed _ -> Fixture.fail "unacknowledged response produced a checkpoint");
        require (List.is_empty (safe_catalog state)) "replay fabricated a checkpoint note")

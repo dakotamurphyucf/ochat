@@ -160,20 +160,35 @@ let read_text t ~on_release (request : P.Recovery_text_range.t) =
   in
   let authorize _selection _view (state : A.Session_state.t) =
     let%bind () = require_feature t Range.feature in
-    if P.Principal.has_scope principal View_session_transcript
-       && Authorization.session_creator_visible_to principal ~creator:state.identity.creating_principal
+    if
+      P.Principal.has_scope principal View_session_transcript
+      && Authorization.session_creator_visible_to
+           principal
+           ~creator:state.identity.creating_principal
     then Ok ()
     else Error (error Permission_denied "recovery text is unavailable")
   in
-  History.read_text t.factory ~on_release ~authorize selection ~view:Ordinary
-    ~part:request.part ~start:request.start ~stop:request.stop ~max_bytes:request.max_bytes ()
+  History.read_text
+    t.factory
+    ~on_release
+    ~authorize
+    selection
+    ~view:Ordinary
+    ~part:request.part
+    ~start:request.start
+    ~stop:request.stop
+    ~max_bytes:request.max_bytes
+    ()
   |> Result.map ~f:Range.Reply.of_slice
   |> Result.map_error ~f:(function
     | History.Range error -> error
     | Source Denied -> error Permission_denied "recovery text is unavailable"
-    | Source (Limit | Budget_exhausted) -> error Resource_limit "recovery text examination limit"
-    | Source (Stale | Expired | Withdrawn) -> error Conflict "recovery text revision is no longer visible"
-    | Source (Missing | Unavailable | Unsupported | Corrupt) -> error Interrupted "recovery text source is unavailable")
+    | Source (Limit | Budget_exhausted) ->
+      error Resource_limit "recovery text examination limit"
+    | Source (Stale | Expired | Withdrawn) ->
+      error Conflict "recovery text revision is no longer visible"
+    | Source (Missing | Unavailable | Unsupported | Corrupt) ->
+      error Interrupted "recovery text source is unavailable")
 ;;
 
 let read_asset t ~on_release request =
@@ -247,6 +262,16 @@ let authorize_control_force t _state =
       (error Permission_denied "rollover force requires current configuration authority")
 ;;
 
+let context_facts t ~on_release (request : P.Recovery_context_facts.t) =
+  let feature = P.Recovery_context_facts.feature in
+  let%bind.Result () = require_feature t feature in
+  Session_factory.Recovery_history.context_facts
+    t.factory
+    ~on_release
+    ~authorize:(authorize_control ~feature t request.session)
+    request
+;;
+
 let inspect_rollover t ~on_release (request : Control.Inspect.t) =
   let open Result.Let_syntax in
   let%bind () = require_feature t Control.feature in
@@ -258,6 +283,10 @@ let inspect_rollover t ~on_release (request : Control.Inspect.t) =
   Session_factory.Recovery_history.inspect_rollover
     t.factory
     ~on_release
+    ~checkpoint_control:
+      (Connection_context.Authoring_negotiation.selected
+         t.negotiation
+         Control.checkpoint_feature)
     ~actor:t.actor
     ~authorize:(authorize_control t request.session)
     ~authorize_writer:(authorize_control_writer t request.session request.attachment_id)
@@ -265,10 +294,18 @@ let inspect_rollover t ~on_release (request : Control.Inspect.t) =
     request
 ;;
 
-let rollover t (entry : Session_registry.entry) ~on_release (request : Control.Request.t) =
+let publish
+      t
+      (entry : Session_registry.entry)
+      ~on_release
+      ~feature
+      ~session
+      ~attachment_id
+      ~authorize_force
+      ~execute
+  =
   let open Result.Let_syntax in
-  let%bind () = require_feature t Control.feature in
-  let session = Control.Request.session request in
+  let%bind () = require_feature t feature in
   let%bind () =
     if P.Id.Server.equal t.server_id (P.Session_ref.server_id session)
     then Ok ()
@@ -276,31 +313,55 @@ let rollover t (entry : Session_registry.entry) ~on_release (request : Control.R
   in
   let authorize state =
     let%bind () = Session_registry.check_native_metadata_publication t.registry entry in
-    authorize_control_writer t session (Some request.attachment_id) state
+    authorize_control_writer ~feature t session (Some attachment_id) state
   in
-  let authorize_force = authorize_control_force t in
-  let%bind receipt =
-    Actor.publish_context_rollover
-      entry.actor
-      ~actor:t.actor
-      ~authorize
-      ~authorize_force
-      request
-  in
+  let%bind receipt = execute entry.actor ~authorize in
   let%bind observation = Actor.observe_resource_state entry.actor in
   let check () =
     let%bind state =
       Actor.Resource_observation.check_recovery_window_writer
         observation
         ~actor:t.actor
-        ~attachment_id:request.attachment_id
+        ~attachment_id
     in
     let%bind () = authorize state in
-    if request.force then authorize_force state else Ok ()
+    Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check -> check state)
   in
   let%map () = check () in
   on_release check;
   receipt
+;;
+
+let rollover t entry ~on_release (request : Control.Request.t) =
+  let authorize_force = authorize_control_force t in
+  publish
+    t
+    entry
+    ~on_release
+    ~feature:Control.feature
+    ~session:(Control.Request.session request)
+    ~attachment_id:request.attachment_id
+    ~authorize_force:(Option.some_if request.force authorize_force)
+    ~execute:(fun actor ~authorize ->
+      Actor.publish_context_rollover
+        actor
+        ~actor:t.actor
+        ~authorize
+        ~authorize_force
+        request)
+;;
+
+let checkpoint_and_rollover t entry ~on_release (request : Control.Checkpoint_request.t) =
+  publish
+    t
+    entry
+    ~on_release
+    ~feature:Control.checkpoint_feature
+    ~session:(Control.Checkpoint_request.session request)
+    ~attachment_id:request.attachment_id
+    ~authorize_force:None
+    ~execute:(fun actor ~authorize ->
+      Actor.publish_context_checkpoint_rollover actor ~actor:t.actor ~authorize request)
 ;;
 
 let followup t (entry : Session_registry.entry) ~on_release request =
@@ -313,7 +374,17 @@ let followup t (entry : Session_registry.entry) ~on_release request =
   else (
     let authorize state =
       let%bind () = Session_registry.check_native_metadata_publication t.registry entry in
-      authorize_control_writer ~feature:F.feature t session (Some request.attachment_id) state
+      authorize_control_writer
+        ~feature:F.feature
+        t
+        session
+        (Some request.attachment_id)
+        state
     in
-    Recovery_followup_operator.execute entry.actor ~actor:t.actor ~authorize ~on_release request)
+    Recovery_followup_operator.execute
+      entry.actor
+      ~actor:t.actor
+      ~authorize
+      ~on_release
+      request)
 ;;

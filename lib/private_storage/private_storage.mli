@@ -80,6 +80,26 @@ module Directory : sig
       have committed replacement; reread exact metadata, never assume rollback. *)
   val replace_metadata : t -> Name.t -> bytes -> (unit, Error.t) result
 
+  (** As [create_immutable] and [replace_metadata], using one reserved name
+      for staging. The caller must hold an exclusive lease across recovery
+      and writes in the dedicated directory. The staging name must be distinct
+      from all targets and initially absent. An existing staging entry is never
+      overwritten. After interruption, use [delete] under the same lease
+      to remove only this name before reusing it. *)
+  val create_immutable_staged
+    :  t
+    -> staging:Name.t
+    -> Name.t
+    -> bytes
+    -> (unit, Error.t) result
+
+  val replace_metadata_staged
+    :  t
+    -> staging:Name.t
+    -> Name.t
+    -> bytes
+    -> (unit, Error.t) result
+
   (** Exact validated private file; logical removal, not forensic erasure. *)
   val delete : t -> Name.t -> (unit, Error.t) result
 
@@ -101,6 +121,27 @@ module Directory : sig
 
     (** Real native publication with one injected finite fault, no mocked IO. *)
     val create_with_fault : t -> Name.t -> bytes -> fault:fault -> (unit, Error.t) result
+
+    (** Real native replacement with optional fault and a joined completion
+        hook, for testing reconciliation after possible publication. *)
+    val replace_with_fault
+      :  t
+      -> Name.t
+      -> bytes
+      -> ?fault:fault
+      -> after_native:(unit -> unit)
+      -> unit
+      -> (unit, Error.t) result
+
+    (** [Abandon_stage] leaves the synced staging file unpublished. *)
+    val write_staged_with_fault
+      :  t
+      -> staging:Name.t
+      -> Name.t
+      -> bytes
+      -> replace:bool
+      -> fault:[ `Publication of fault | `Abandon_stage ]
+      -> (unit, Error.t) result
 
     (** Real absent-child check with a finite directory-sync failure seam. *)
     val confirm_absent_with_sync_failure : t -> Name.t -> (unit, Error.t) result

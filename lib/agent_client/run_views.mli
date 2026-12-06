@@ -5,6 +5,11 @@ type t
 val create : Connection.t -> server_id:Agent_protocol.Id.Server.t -> t
 
 (** Requires the completed handshake and matching host-qualified session. *)
+val create_selected
+  :  Connection.Selected_session.t
+  -> server_id:Agent_protocol.Id.Server.t
+  -> t
+
 val page
   :  t
   -> Agent_protocol.Run_query.Request.t

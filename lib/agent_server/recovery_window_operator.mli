@@ -46,6 +46,12 @@ val read_asset
   -> Agent_protocol.Recovery_asset_read.t
   -> (Agent_protocol.Recovery_asset_read.Reply.t, Agent_protocol.Error.t) result
 
+val context_facts
+  :  t
+  -> on_release:(release -> unit)
+  -> Agent_protocol.Recovery_context_facts.t
+  -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
+
 val inspect_rollover
   :  t
   -> on_release:(release -> unit)
@@ -57,6 +63,13 @@ val rollover
   -> Session_registry.entry
   -> on_release:(release -> unit)
   -> Agent_protocol.Recovery_rollover_control.Request.t
+  -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
+
+val checkpoint_and_rollover
+  :  t
+  -> Session_registry.entry
+  -> on_release:(release -> unit)
+  -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
 val followup

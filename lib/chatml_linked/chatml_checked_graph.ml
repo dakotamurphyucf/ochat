@@ -90,10 +90,14 @@ let semantic_facts t = t.semantic_facts
 let parsed t = t.parsed
 
 type mode =
-  | Executable
-  | Provisional
+  | Executable of int
+  | Provisional of int
+  | Configured_root of Prepared.Module_id.t * Session.Roots.Limits.t
 
-let check_invocation ?recorder mode prepared ~contract ~max_dependency_depth ~checkpoint =
+exception Configured_root_unavailable
+exception Configured_root_limit
+
+let check_invocation ?recorder mode prepared ~contract ~checkpoint =
   let failure ?invalidity kind diagnostic =
     Error { Failure.kind; diagnostic; invalidity; parsed = [] }
   in
@@ -200,8 +204,21 @@ let check_invocation ?recorder mode prepared ~contract ~max_dependency_depth ~ch
         parsed)
     in
     let entry_id = Prepared.Module_id.of_implementation (Prepared.entry prepared) in
+    let run ~check =
+      match mode with
+      | Executable max_dependency_depth | Provisional max_dependency_depth ->
+        Session.run prepared ~max_dependency_depth ~checkpoint ~check
+      | Configured_root (root, limits) ->
+        (match
+           Session.Configured_root.check prepared ~root ~limits ~checkpoint ~check
+         with
+         | Ok units -> Ok units
+         | Error Unknown_root -> raise_notrace Configured_root_unavailable
+         | Error Resource_limit -> raise_notrace Configured_root_limit
+         | Error (Failed_check diagnostic) -> Error diagnostic)
+    in
     let units =
-      Session.run prepared ~max_dependency_depth ~checkpoint ~check:(fun node ~require ->
+      run ~check:(fun node ~require ->
         let open Result.Let_syntax in
         let source = Session.Unit.implementation node in
         let%bind parsed = parse source in
@@ -245,8 +262,8 @@ let check_invocation ?recorder mode prepared ~contract ~max_dependency_depth ~ch
         let%bind entrypoints =
           if
             match mode with
-            | Executable -> Prepared.Module_id.equal entry_id (Session.Unit.id node)
-            | Provisional -> false
+            | Executable _ -> Prepared.Module_id.equal entry_id (Session.Unit.id node)
+            | Provisional _ | Configured_root _ -> false
           then
             Check.check_entrypoints
               engine
@@ -282,20 +299,14 @@ let check_invocation ?recorder mode prepared ~contract ~max_dependency_depth ~ch
       Ok { units; semantic_facts; parsed = parsed () })
 ;;
 
-let check_mode mode ?recording prepared ~contract ~max_dependency_depth ~checkpoint =
+let check_mode mode ?recording prepared ~contract ~checkpoint =
   match recording with
-  | None -> check_invocation mode prepared ~contract ~max_dependency_depth ~checkpoint
+  | None -> check_invocation mode prepared ~contract ~checkpoint
   | Some limits ->
     let recorder = Recorder.create prepared ~limits in
     (match
        Recorder.with_recording recorder ~checkpoint ~f:(fun ~checkpoint ->
-         check_invocation
-           ~recorder
-           mode
-           prepared
-           ~contract
-           ~max_dependency_depth
-           ~checkpoint)
+         check_invocation ~recorder mode prepared ~contract ~checkpoint)
      with
      | Ok result -> result
      | Error error ->
@@ -309,18 +320,41 @@ let check_mode mode ?recording prepared ~contract ~max_dependency_depth ~checkpo
 ;;
 
 let check ?recording prepared ~contract ~max_dependency_depth ~checkpoint =
-  check_mode Executable ?recording prepared ~contract ~max_dependency_depth ~checkpoint
+  check_mode (Executable max_dependency_depth) ?recording prepared ~contract ~checkpoint
 ;;
 
 module Provisional = struct
   type nonrec t = { checked : t }
 
   let check ?recording prepared ~contract ~max_dependency_depth ~checkpoint =
-    check_mode Provisional ?recording prepared ~contract ~max_dependency_depth ~checkpoint
+    check_mode
+      (Provisional max_dependency_depth)
+      ?recording
+      prepared
+      ~contract
+      ~checkpoint
     |> Result.map ~f:(fun checked -> { checked })
   ;;
 
   let graph t = graph t.checked
   let semantic_facts t = semantic_facts t.checked
   let parsed t = parsed t.checked
+end
+
+module Configured_exports = struct
+  type error =
+    | Unknown_root
+    | Resource_limit
+    | Failed_check of Failure.t
+
+  let check prepared ~root ~contract ~limits ~checkpoint =
+    try
+      check_invocation (Configured_root (root, limits)) prepared ~contract ~checkpoint
+      |> Result.map ~f:(fun checked ->
+        checked |> entry |> Unit.checked |> Check.Checked_unit.exports)
+      |> Result.map_error ~f:(fun error -> Failed_check error)
+    with
+    | Configured_root_unavailable -> Error Unknown_root
+    | Configured_root_limit -> Error Resource_limit
+  ;;
 end

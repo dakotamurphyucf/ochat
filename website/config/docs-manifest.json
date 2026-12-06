@@ -631,6 +631,150 @@
     "order": 0
   },
   {
+    "id": "guide/desktop",
+    "source": "docs-src/guide/desktop.md",
+    "disposition": "publish",
+    "title": "OChat Desktop",
+    "description": "Start a conversation on This Mac or a named runtime, manage saved sessions, and inspect Runs, Goals and Schedules.",
+    "reviewNote": "User workflow for the provisioned Apple Silicon app. Product qualification remains separate from content publication.",
+    "provenance": "authored",
+    "route": "/docs/start/desktop/",
+    "section": "Start here",
+    "kind": "guide",
+    "audience": [
+      "author",
+      "operator"
+    ],
+    "order": 4,
+    "navigation": true,
+    "search": true,
+    "sitemap": true,
+    "noindex": false,
+    "status": "experimental",
+    "verification": "not-checked",
+    "related": [
+      "installation",
+      "guide/desktop-studio",
+      "agent-server/recurring-automation"
+    ]
+  },
+  {
+    "id": "guide/desktop-studio",
+    "source": "docs-src/guide/desktop-studio.md",
+    "disposition": "publish",
+    "title": "Agent Studio on Desktop",
+    "description": "Inspect checked ChatMD scripts, test saved or published source, and use the ChatML REPL and execution traces.",
+    "reviewNote": "User workflow for the provisioned Apple Silicon app. Product qualification remains separate from content publication.",
+    "provenance": "authored",
+    "route": "/docs/guides/desktop-studio/",
+    "section": "ChatML workflows",
+    "kind": "guide",
+    "audience": [
+      "author",
+      "operator"
+    ],
+    "order": 9,
+    "navigation": true,
+    "search": true,
+    "sitemap": true,
+    "noindex": false,
+    "status": "experimental",
+    "verification": "not-checked",
+    "related": [
+      "guide/desktop",
+      "guide/chatml-development-workflow",
+      "guide/chatml-development-services"
+    ]
+  },
+  {
+    "id": "design/desktop-authoring-integration",
+    "source": "docs-src/design/desktop-authoring-integration.md",
+    "disposition": "repository-only",
+    "title": "Desktop authoring integration",
+    "reviewNote": "Implementation and service ownership. The published Studio guide covers the user workflow.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-macos-qualification",
+    "source": "docs-src/design/desktop-macos-qualification.md",
+    "disposition": "repository-only",
+    "title": "Desktop macOS qualification",
+    "reviewNote": "Package producer, CI and fixture instructions for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-runtime-integration",
+    "source": "docs-src/design/desktop-runtime-integration.md",
+    "disposition": "repository-only",
+    "title": "Desktop runtime integration",
+    "reviewNote": "Runtime authority and implementation design for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-session-workflows",
+    "source": "docs-src/design/desktop-session-workflows.md",
+    "disposition": "repository-only",
+    "title": "Desktop session workflow design",
+    "reviewNote": "Engineering design and native acceptance contracts. The published Desktop guide covers session use.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/README",
+    "source": "docs-src/design/desktop-ui/README.md",
+    "disposition": "repository-only",
+    "title": "Desktop native design reference",
+    "reviewNote": "Entry to the native design and component specifications, retained as a repository reference.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/conversation",
+    "source": "docs-src/design/desktop-ui/conversation.md",
+    "disposition": "repository-only",
+    "title": "Desktop Conversation design",
+    "reviewNote": "Native component design and interaction evidence for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/foundation",
+    "source": "docs-src/design/desktop-ui/foundation.md",
+    "disposition": "repository-only",
+    "title": "Desktop visual foundation",
+    "reviewNote": "Native tokens, typography and component design for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/hosts",
+    "source": "docs-src/design/desktop-ui/hosts.md",
+    "disposition": "repository-only",
+    "title": "Desktop Runtime hosts design",
+    "reviewNote": "Native pairing, provider and recovery design for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/library",
+    "source": "docs-src/design/desktop-ui/library.md",
+    "disposition": "repository-only",
+    "title": "Desktop Sessions Library design",
+    "reviewNote": "Native organization and session-management design for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/shell",
+    "source": "docs-src/design/desktop-ui/shell.md",
+    "disposition": "repository-only",
+    "title": "Desktop workbench shell design",
+    "reviewNote": "Native shell and launcher specifications for contributors.",
+    "provenance": "authored"
+  },
+  {
+    "id": "design/desktop-ui/studio",
+    "source": "docs-src/design/desktop-ui/studio.md",
+    "disposition": "repository-only",
+    "title": "Desktop Agent Studio design",
+    "reviewNote": "Native source editor and dock specifications. The published Studio guide covers the user workflow.",
+    "provenance": "authored"
+  },
+  {
     "id": "agent-server/README",
     "source": "docs-src/agent-server/README.md",
     "disposition": "publish",
@@ -1883,6 +2027,14 @@
     "provenance": "authored"
   },
   {
+    "id": "development/gpuio-preview-qualification",
+    "source": "docs-src/development/gpuio-preview-qualification.md",
+    "disposition": "repository-only",
+    "title": "GPUIO developer preview qualification for Ochat",
+    "reviewNote": "Contributor evidence for a pinned experimental GPUIO release and its macOS dependency qualification.",
+    "provenance": "authored"
+  },
+  {
     "id": "development/library-reference-remediation",
     "source": "docs-src/development/library-reference-remediation.md",
     "disposition": "repository-only",
@@ -1981,10 +2133,10 @@
     "source": "docs-src/guide/build-troubleshooting.md",
     "disposition": "publish",
     "title": "Build troubleshooting",
-    "reviewNote": "P05 first publication group: Preserved the canonical platform workaround and its upstream-change caveat. No fresh upstream or clean-machine validation; existing host troubleshooting URL retained.",
+    "reviewNote": "Documents stock Owl 1.2 and OpenBLAS discovery observed in an isolated Apple Silicon dependency switch. Clean-machine build and installed runtime qualification are separate.",
     "provenance": "authored",
     "route": "/docs/start/build-troubleshooting/",
-    "description": "Find the documented Apple Silicon Owl and OpenBLAS build workaround.",
+    "description": "Check Owl and OpenBLAS discovery when a source build fails on Apple Silicon.",
     "section": "Start here",
     "kind": "guide",
     "order": 3,
@@ -5109,6 +5261,14 @@
     "provenance": "authored"
   },
   {
+    "id": "development/macos-core-build-and-distribution",
+    "source": "docs-src/development/macos-core-build-and-distribution.md",
+    "disposition": "repository-only",
+    "title": "macOS ARM64 core build and distribution",
+    "reviewNote": "Contributor contract and scoped research evidence for Darwin builds and installed core qualification.",
+    "provenance": "authored"
+  },
+  {
     "id": "development/project-source-host",
     "source": "docs-src/development/project-source-host.md",
     "disposition": "repository-only",
@@ -5287,7 +5447,7 @@
     "source": "docs-src/guide/chatml-development-services.md",
     "disposition": "publish",
     "title": "Authoring and execution services",
-    "reviewNote": "Reader-facing composition of delivered Authoring contexts, compiler evidence, diagnostics, completion, navigation, highlighting, immutable uploads, Check/Fixture/Live, recovery and trace APIs; distinguishes shipped services from future UI.",
+    "reviewNote": "Reader-facing composition of delivered Authoring contexts, compiler evidence, diagnostics, completion, navigation, highlighting, immutable uploads, Check/Fixture/Live, recovery and trace APIs; links to the Desktop user workflow.",
     "provenance": "authored",
     "route": "/docs/reference/chatml/authoring-services/",
     "description": "Capture and analyze exact revisions, provide diagnostics and completion, save or upload explicitly, and choose Check, Fixture or Live execution.",

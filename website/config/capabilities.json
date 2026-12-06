@@ -114,6 +114,18 @@
     "example": "Dispatch a specialist job and handle its completion in a moderator."
   },
   {
+    "id": "desktop",
+    "title": "OChat Desktop conversations",
+    "pages": [
+      "guide/desktop",
+      "guide/desktop-studio"
+    ],
+    "qualification": "Use a provisioned Apple Silicon app. A named runtime controls its own sessions, authorization and provider configuration.",
+    "deferred": [],
+    "benefit": "Start or revisit conversations, manage saved work, and open the selected agent source.",
+    "example": "Pair a named runtime, return to a saved session, and inspect the pinned definition from its Details panel."
+  },
+  {
     "id": "tui",
     "title": "Terminal controls and drafts",
     "pages": [
@@ -205,12 +217,13 @@
     "id": "developer-workflow",
     "title": "Captured ChatML development and REPL",
     "pages": [
+      "guide/desktop-studio",
       "guide/chatml-development-workflow",
       "guide/chatml-development-services",
       "development/chatml-repl-submission",
       "design/chatml-execution-tracing"
     ],
-    "qualification": "Opt-in installed services require explicit source policy and method scopes. Check grants no execution; Fixture uses admitted deterministic steps, Live needs current prompt/workspace/native/provider authority. REPL Tasks require an explicit drive, reset retains the original capture, and trace pages require separate current read authority. Desktop and embedded chat-TUI REPL panels remain future consumers.",
+    "qualification": "Agent Studio on a provisioned Apple Silicon build and the terminal REPL use the Developer services. These services require explicit source policy and method scopes. Check compiles without executing initializers. Fixture uses admitted deterministic steps. Live needs current prompt, workspace, native and provider authority. REPL Tasks require an explicit run, reset retains the original capture, and trace pages require separate current read authority.",
     "deferred": [],
     "benefit": "Inspect exact revisions, develop interactively and attribute bounded observations to the source that ran.",
     "example": "Save or publish an immutable bundle revision, Check it, select Fixture or Live, then inspect an exact command or REPL trace."

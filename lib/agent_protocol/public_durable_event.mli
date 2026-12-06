@@ -22,6 +22,11 @@ type overlay =
 type payload =
   | History_message_deferred of Public_history.t
   | History_appended of Public_history.t list
+  | Bounded_append of
+      { entries : Public_history.t list
+      ; discard_previous : bool
+      ; deferred_entries : Public_history.t list
+      }
   | History_replaced of Public_history.Window.t
   | Moderator_overlay_changed of overlay
   | Shared of Shared_payload.t

@@ -96,40 +96,105 @@ module Query = struct
 
   let namespace_of_json = enum ~name:"analysis namespace" namespace_pairs
 
+  type navigation_purpose =
+    | Declaration
+    | Binding_references
+  [@@deriving compare, equal, sexp_of]
+
+  type navigation_coordinates =
+    | Compiled_source
+    | Authored_document
+  [@@deriving compare, equal, sexp_of]
+
+  let navigation_purpose_to_json = function
+    | Declaration -> str "declaration"
+    | Binding_references -> str "binding_references"
+  ;;
+
+  let navigation_purpose_of_json =
+    enum
+      ~name:"navigation purpose"
+      [ "declaration", Declaration; "binding_references", Binding_references ]
+  ;;
+
+  let navigation_coordinates_to_json = function
+    | Compiled_source -> str "compiled_source"
+    | Authored_document -> str "authored_document"
+  ;;
+
+  let navigation_coordinates_of_json =
+    enum
+      ~name:"navigation coordinates"
+      [ "compiled_source", Compiled_source; "authored_document", Authored_document ]
+  ;;
+
   type kind =
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
+    | Check_configured_exports
     | Syntax_at
+    | Navigate of
+        { purpose : navigation_purpose
+        ; coordinates : navigation_coordinates
+        ; after : Page.Cursor.t option
+        }
   [@@deriving compare, equal, sexp_of]
 
   let kind_to_json = function
     | References -> obj [ "kind", str "references" ]
     | Definitions -> obj [ "kind", str "definitions" ]
     | Type_at -> obj [ "kind", str "type_at" ]
+    | Authored_type_at -> obj [ "kind", str "authored_type_at" ]
     | Candidates namespace ->
       obj [ "kind", str "candidates"; "namespace", namespace_to_json namespace ]
     | Configured_modules -> obj [ "kind", str "configured_modules" ]
+    | Check_configured_exports -> obj [ "kind", str "check_configured_exports" ]
     | Syntax_at -> obj [ "kind", str "syntax_at" ]
+    | Navigate { purpose; coordinates; after } ->
+      obj
+        ([ "kind", str "navigate"
+         ; "purpose", navigation_purpose_to_json purpose
+         ; "coordinates", navigation_coordinates_to_json coordinates
+         ]
+         @ C.optional_field "after" after Page.Cursor.to_json)
   ;;
 
   let kind_of_json json =
-    let* fields = C.fields ~allowed:[ "kind"; "namespace" ] json in
+    let* fields =
+      C.fields ~allowed:[ "kind"; "namespace"; "purpose"; "coordinates"; "after" ] json
+    in
     let* kind = field fields "kind" (C.string ~max_bytes:32) in
     match kind with
     | "candidates" ->
+      let* _ = C.fields ~allowed:[ "kind"; "namespace" ] json in
       let* namespace = field fields "namespace" namespace_of_json in
       Ok (Candidates namespace)
-    | "references" | "definitions" | "type_at" | "configured_modules" | "syntax_at" ->
+    | "navigate" ->
+      let* _ = C.fields ~allowed:[ "kind"; "purpose"; "coordinates"; "after" ] json in
+      let* purpose = field fields "purpose" navigation_purpose_of_json in
+      let* coordinates = field fields "coordinates" navigation_coordinates_of_json in
+      let* after = opt fields "after" Page.Cursor.of_json in
+      Ok (Navigate { purpose; coordinates; after })
+    | "references"
+    | "definitions"
+    | "type_at"
+    | "authored_type_at"
+    | "configured_modules"
+    | "check_configured_exports"
+    | "syntax_at" ->
       let* _ = C.fields ~allowed:[ "kind" ] json in
       Ok
         (match kind with
          | "references" -> References
          | "definitions" -> Definitions
          | "type_at" -> Type_at
+         | "authored_type_at" -> Authored_type_at
          | "configured_modules" -> Configured_modules
+         | "check_configured_exports" -> Check_configured_exports
          | _ -> Syntax_at)
     | _ -> C.invalid "unknown analysis query kind"
   ;;
@@ -151,6 +216,30 @@ module Query = struct
       then C.invalid "invalid query result limit"
       else (
         match evidence, kind with
+        | Provisional prefix, Check_configured_exports ->
+          if
+            Source.equal source (A.Prefix.full_source prefix)
+            && Int.equal byte_offset (A.Prefix.cursor_byte prefix)
+          then Ok { evidence; source; byte_offset; kind; max_items }
+          else
+            C.invalid
+              "configured export query requires the full provisional source and caret"
+        | (Certified _ | Syntax_only _), Check_configured_exports ->
+          C.invalid "configured export query requires checked prefix evidence"
+        | Certified { capture; _ }, Navigate { purpose; coordinates; after } ->
+          (match purpose, after, coordinates, A.Capture.target capture with
+           | Declaration, Some _, _, _ -> C.invalid "declaration query cannot continue"
+           | _, _, Authored_document, A.Target.Project_input ->
+             C.invalid "authored document coordinates require a selected script"
+           | _ -> Ok { evidence; source; byte_offset; kind; max_items })
+        | (Syntax_only _ | Provisional _), Navigate _ ->
+          C.invalid "navigation requires certified query evidence"
+        | Certified { capture; _ }, Authored_type_at ->
+          (match A.Capture.target capture with
+           | Script_input _ -> Ok { evidence; source; byte_offset; kind; max_items }
+           | Project_input -> C.invalid "authored type query requires a selected script")
+        | (Syntax_only _ | Provisional _), Authored_type_at ->
+          C.invalid "authored type query requires certified query evidence"
         | Syntax_only _, Syntax_at ->
           Ok { evidence; source; byte_offset; kind; max_items }
         | Syntax_only _, _ | (Certified _ | Provisional _), Syntax_at ->
@@ -188,6 +277,13 @@ module Query = struct
         ; "kind", kind_to_json t.kind
         ; "max_items", C.integer t.max_items
         ]
+    ;;
+
+    let navigation_scope t =
+      match t.kind with
+      | Navigate navigation ->
+        Some (to_json { t with kind = Navigate { navigation with after = None } })
+      | _ -> None
     ;;
 
     let of_json json =

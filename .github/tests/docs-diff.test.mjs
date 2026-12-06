@@ -22,12 +22,13 @@ const root = new URL("../../", import.meta.url);
 const read = (path) => fs.readFileSync(new URL(path, root), "utf8");
 
 test("candidate paths are exact and do not grant mode or text authority", () => {
-  for (const path of [doc, corpus, ...coverageNames.map(coverage)])
+  for (const path of [doc, "desktop/README.md", corpus, ...coverageNames.map(coverage)])
     assert.equal(candidate(path), true);
   for (const path of [
     "docs-src/examples/a.md",
     "docs-src/a.mdx",
     "README.md",
+    "desktop/acceptance/README.md",
     "lib/authoring_sources/other.ml",
     "docs-src/../a.md",
     "docs-src//a.md",

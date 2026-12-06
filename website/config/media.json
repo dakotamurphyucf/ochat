@@ -38,6 +38,18 @@
       "source": "assets/tui-snapshot.png",
       "license": "/licenses/ochat.txt",
       "purpose": "Historical screenshot retained in the maintained TUI guide with an explicit visible caption; not a current demonstration or runtime verification."
+    },
+    {
+      "url": "/media/desktop-session-search.png",
+      "source": "assets/desktop-session-search.png",
+      "license": "/licenses/ochat.txt",
+      "purpose": "Shows a runtime-scoped message match and conversation preview using a synthetic Sessions example."
+    },
+    {
+      "url": "/media/desktop-studio-completion.png",
+      "source": "assets/desktop-studio-completion.png",
+      "license": "/licenses/ochat.txt",
+      "purpose": "Shows provisional ChatML member suggestions in Agent Studio using a synthetic working copy."
     }
   ],
   "inline": [

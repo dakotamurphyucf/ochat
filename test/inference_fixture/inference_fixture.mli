@@ -19,6 +19,14 @@ type t
     provider selection, credentials, network driver or transport fallback. *)
 val create : namespace:string -> default_model:string -> post_stream:post_stream -> t
 
+(** Same offline adapter, using the conservative binding/model origin rule
+    during an operation. Existing fixture history remains portable when settled. *)
+val create_origin_bound
+  :  namespace:string
+  -> default_model:string
+  -> post_stream:post_stream
+  -> t
+
 (** Observe the exact synthetic adapter request at real preparation. *)
 val create_with_observer
   :  on_prepare:(Inference.Request.t -> unit)

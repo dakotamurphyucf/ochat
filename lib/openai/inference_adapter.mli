@@ -51,3 +51,12 @@ val create
   -> auth:Auth_source.t
   -> limits:Inference_runtime.Limits.t
   -> (Inference_runtime.Adapter.t, Inference_runtime.Preparation_error.t) Result.t
+
+(** Synthetic fixture support. Exercise production input translation without
+    credentials, submission, or a live provider. *)
+module For_testing : sig
+  val request_inputs
+    :  Responses_driver.Profile.t
+    -> Inference.Request.t
+    -> (Jsonaf.t list, Inference_runtime.Preparation_error.t) Result.t
+end

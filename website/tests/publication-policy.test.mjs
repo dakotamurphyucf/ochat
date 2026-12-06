@@ -227,6 +227,7 @@ test('required capabilities have searchable reader destinations and explicit def
       'context-recovery',
       'chatml',
       'developer-workflow',
+      'desktop',
       'subagents',
       'script-tools',
       'background',

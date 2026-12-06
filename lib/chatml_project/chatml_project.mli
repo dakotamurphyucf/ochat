@@ -246,6 +246,10 @@ val exclusions : t -> (Source.Portable_path.t * Declared_at.t) list
 val module_overrides : t -> Module_override.t list
 val dependencies : t -> Dependency.t list
 
+(** Entry declarations in exact name order, before environment selection or
+    preparation. An entry declaration does not authorize a source read. *)
+val entries : t -> Entry.t list
+
 (** Exact host tool names requested against the existing effective registry:
     Tool_capability.select already performs selection without grants/invocation.
     No synthetic capability IDs, live references, callbacks or implementations.

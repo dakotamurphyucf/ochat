@@ -34,8 +34,10 @@ let handle_core t ~actor ~connection request =
       handle_document_replace t ~actor ~connection request ~checkpoint
     | W.Request.Document_close request ->
       handle_document_close t ~actor ~connection request ~checkpoint
+    | W.Request.Root_recovery _
     | W.Request.Capabilities
     | W.Request.Bundle_begin _
+    | W.Request.Bundle_read_begin _
     | W.Request.Bundle_chunk _
     | W.Request.Bundle_commit _
     | W.Request.Bundle_status _

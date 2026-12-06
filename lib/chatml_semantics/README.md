@@ -32,6 +32,18 @@ or unit anchors; a containing expression does not certify visibility at an inner
 whitespace gap. Unsupported gaps are explicitly unavailable. No query loads source,
 rechecks types, guesses a scope from nearby syntax or updates a global cache.
 
+`Snapshot.binding_at` follows an authored selection to its actual checked
+symbol. Repeated observations of one symbol agree, shadowed bindings retain
+separate identities, and equally specific competing selections remain ambiguous.
+`Snapshot.binding_references` scans the selected symbol's unique uses in checker
+encounter order under the query work limit. It retains only the sites skipped
+and returned by that request and stops once a continuation is known. A declaration
+uses the symbol's principal authored origin. Host symbols, structural members
+and implicit declarations can lack a navigable authored site. A configured
+module qualifier records the target module and can represent several distinct
+file-scoped aliases. Navigation reports it as unlocated. Checked imported
+members with recorded symbol identity can resolve to their declarations.
+
 Invalid programs return a separate `Failed` partial result containing only owned
 diagnostics and syntax tables from units actually parsed in that same invocation.
 A failed parse has no recovery table. The failure phase comes from the actual

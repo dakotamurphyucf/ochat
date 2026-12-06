@@ -1446,6 +1446,52 @@ let lookup_expression state env types ~span name =
   inferred
 ;;
 
+let missing_configured_member
+      (state : infer_state)
+      ~receiver
+      ~receiver_type
+      ~label
+      ~message
+  =
+  let open Option.Let_syntax in
+  let%bind source = state.source in
+  let%bind frame = state.semantic in
+  let%bind exports =
+    match Hashtbl.find state.configured_annotations (span_to_key receiver) with
+    | Some (Value_read origin)
+      when List.is_empty (Configured_lookup.Origin.member_path origin) ->
+      (match
+         resolve_bound_type ~checkpoint:(fun () -> checkpoint state) receiver_type
+       with
+       | Module (Row (exports, Empty_row)) -> Some exports
+       | _ -> None)
+    | _ -> None
+  in
+  let%bind replacement =
+    Configured_resolution.Member_repair.find
+      exports
+      ~spelling:(Syntax_name.name label)
+      ~checkpoint:(fun () -> checkpoint state)
+  in
+  let%bind location =
+    Semantic.named
+      (Semantic.Frame.recorder frame)
+      (Semantic.Frame.unit frame)
+      ~role:Field_label
+      label
+      ~checkpoint:state.checkpoint
+    |> Result.ok
+    |> Option.join
+  in
+  let%map site =
+    Chatml.Chatml_owned_source.site
+      source
+      (Chatml_source.Location.span location)
+      ~checkpoint:state.checkpoint
+  in
+  Chatml_diagnostic.missing_module_member ~site ~replacement message
+;;
+
 let type_lookup state env =
   Option.map state.configured ~f:(fun configured ->
     Configured_resolution.type_lookup configured ~env)
@@ -2516,12 +2562,25 @@ and infer_expr (state : infer_state) (env : tenv) (types : type_env) expr =
         let obj_ty = infer_expr state env types obj in
         let field_ty = new_var state state.shared.current_lvl in
         let tail_row = new_var state state.shared.current_lvl in
-        unify
-          state
-          obj_ty
-          (Field_receiver
-             ( new_var state state.shared.current_lvl
-             , Row (Env.singleton (Syntax_name.name lbl) field_ty, tail_row) ));
+        (try
+           unify
+             state
+             obj_ty
+             (Field_receiver
+                ( new_var state state.shared.current_lvl
+                , Row (Env.singleton (Syntax_name.name lbl) field_ty, tail_row) ))
+         with
+         | Type_error message as error ->
+           (match
+              missing_configured_member
+                state
+                ~receiver:obj.span
+                ~receiver_type:obj_ty
+                ~label:lbl
+                ~message
+            with
+            | Some diagnostic -> raise (Type_diagnostic diagnostic)
+            | None -> raise error));
         Option.iter state.semantic ~f:(fun frame ->
           let member =
             Option.bind state.semantic_members ~f:(fun table ->

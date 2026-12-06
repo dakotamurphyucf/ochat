@@ -660,9 +660,26 @@ module Developer : sig
         -> (unit, P.Error.t) result
     end
 
-    (** The private REPL owner receives the exact checked transfer API; a
-        command Candidate continues using its connection-bound selection. *)
-    module Retained = Developer_capture_host.Source_selection.Retained
+    type selection = t
+
+    module Retained : sig
+      type t
+
+      (** Transfer the exact checked selection to an independent retained
+          owner. The same actor and current Source_selection are rechecked
+          before transfer. The receiver owns release after acquisition. *)
+      val acquire
+        :  selection
+        -> actor:Operator_authorization.t
+        -> checkpoint:(unit -> unit)
+        -> (t, P.Error.t) result
+
+      (** Retain the captured inventory under the retained owner's checks. *)
+      val selection : t -> selection
+
+      (** Join release after all work using this owner has ended. *)
+      val close_and_wait : t -> unit
+    end
   end
 
   module Candidate : sig
@@ -961,6 +978,15 @@ val with_current
     by the final installer from ALL actual installed handlers, including a
     bundle-only host; this owner does not advertise its own subset as the whole
     service. *)
+val handle_root_recovery
+  :  t
+  -> fs:Eio.Fs.dir_ty Eio.Path.t
+  -> issuer:Agent_store.Session_store.Authoring_root_recovery.t
+  -> actor:Operator_authorization.t
+  -> connection:Connection_context.t
+  -> P.Authoring.Source_read.Root_recovery.Request.t
+  -> (W.Response.t, Error.t) result
+
 val handle_core
   :  t
   -> actor:Operator_authorization.t

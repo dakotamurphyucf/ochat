@@ -226,6 +226,147 @@ let resume t ~actor ~entry ~session ~writer request =
   W.Result.Resume (resume_result result)
 ;;
 
+module Input = struct
+  module I = P.Goal_operator_input
+
+  let admission t ~actor ~context ~(entry : Session_registry.entry) ~session ~writer =
+    let lease =
+      Option.filter (Connection_context.authoring_negotiation context) ~f:(fun lease ->
+        Connection_context.Authoring_negotiation.selected lease I.feature)
+    in
+    let open Result.Let_syntax in
+    let%map lease =
+      Result.of_option
+        lease
+        ~error:
+          (P.Error.create
+             Incompatible_protocol
+             ~message:"Goal operator input was not negotiated"
+             ~retryable:false
+             ())
+    in
+    let require_owner actor state =
+      let%bind () = Session_factory.check_registered_owner t.factory entry ~session in
+      let%bind () = authorize t actor state in
+      Session_factory.check_registered_owner t.factory entry ~session
+    in
+    let current () =
+      if Connection_context.current_authoring_negotiation context lease
+      then Result.map (require_entry t context ~session ~writer) ~f:ignore
+      else
+        Error
+          (P.Error.create
+             Interrupted
+             ~message:"Goal input connection changed"
+             ~retryable:true
+             ())
+    in
+    let authorize state =
+      let%bind () = current () in
+      let%bind () = require_owner actor state in
+      let%bind _ = A.Writer_attachment.require state ~attachment_id:writer ~now:t.now in
+      current ()
+    in
+    authorize, require_owner
+  ;;
+
+  let read ~(entry : Session_registry.entry) ~actor ~authorize ~session query =
+    Actor.goal_operator_input_query entry.actor ~actor ~authorize ~session query
+    |> Result.map_error ~f:(public_failure "Goal input observation is unavailable")
+  ;;
+
+  let receipt ~entry ~actor ~authorize ~session intent =
+    let open Result.Let_syntax in
+    let%bind response =
+      read
+        ~entry
+        ~actor
+        ~authorize
+        ~session
+        (I.Query.Receipt (I.Receipt_query.of_intent intent))
+    in
+    match response with
+    | Receipt receipt -> Ok receipt
+    | Offer _ -> Error (P.Error.invalid_request "unexpected Goal input observation")
+  ;;
+
+  let prepare_entry (entry : Session_registry.entry) ~actor (intent : I.Intent.t) =
+    let open Result.Let_syntax in
+    let%bind () = Runtime_owner.ensure_loaded_authenticated entry.runtime ~actor in
+    let%map entry =
+      Runtime_owner.with_loaded_runtime entry.runtime (fun runtime ->
+        let%bind id = A.History_id_source.allocate entry.history_ids in
+        runtime.parse_user_content
+          ~id
+          { kind = Plain_text
+          ; text = P.Goal_text.Operator_input.to_string intent.input
+          ; attachments = []
+          })
+    in
+    A.History_codec.to_protocol entry
+  ;;
+
+  let submit
+        ~actor
+        ~(entry : Session_registry.entry)
+        ~session
+        ~writer
+        ~authorize
+        ~authorize_run
+        (intent : I.Intent.t)
+    =
+    let open Result.Let_syntax in
+    let read_receipt () = receipt ~entry ~actor ~authorize ~session intent in
+    match read_receipt () with
+    | Ok (Some receipt) -> I.Outcome.Retained receipt
+    | Error failure -> I.Outcome.Rejected failure
+    | Ok None ->
+      let attempted = ref false in
+      let result =
+        let%bind offer =
+          read ~entry ~actor ~authorize ~session (I.Query.Offer intent.selection.goal_id)
+        in
+        let%bind () =
+          match offer with
+          | Offer (Some offer) when I.Selection.equal offer.selection intent.selection ->
+            Ok ()
+          | Offer _ | Receipt _ ->
+            Error
+              (P.Error.create
+                 Conflict
+                 ~message:"The exact Goal input checkpoint changed"
+                 ~retryable:false
+                 ())
+        in
+        let%bind history = prepare_entry entry ~actor intent in
+        Actor.submit_goal_operator_input
+          entry.actor
+          ~actor
+          ~authorize
+          ~authorize_run
+          ~attachment_id:writer
+          ~intent
+          ~attempted
+          history
+      in
+      (match result, read_receipt () with
+       | Ok (Some operation), Ok (Some receipt)
+         when P.Id.Operation.equal operation receipt.operation_id ->
+         I.Outcome.Admitted receipt
+       | _, Ok (Some receipt) -> I.Outcome.Retained receipt
+       | Error failure, _ when not !attempted ->
+         I.Outcome.Rejected
+           (public_failure "Goal input was rejected before admission" failure)
+       | (Error _ | Ok _), (Error _ | Ok None) ->
+         I.Outcome.Uncertain
+           (P.Error.create
+              Interrupted
+              ~message:"Check the original Goal input receipt"
+              ~retryable:true
+              ()))
+  ;;
+end
+
 let execute t ~actor ~context request =
   let open Result.Let_syntax in
   let%bind actor = Connection_context.request_actor context (Some actor) in
@@ -237,4 +378,21 @@ let execute t ~actor ~context request =
   | Command target -> command t ~actor ~entry ~session ~writer target.intent
   | Start target -> start t ~actor ~entry ~session ~writer target.intent
   | Resume target -> resume t ~actor ~entry ~session ~writer target.intent
+  | Input_query target ->
+    let%bind authorize, _ = Input.admission t ~actor ~context ~entry ~session ~writer in
+    let%map result = Input.read ~entry ~actor ~authorize ~session target.intent in
+    W.Result.Input_query result
+  | Submit_input target ->
+    let%map authorize, authorize_run =
+      Input.admission t ~actor ~context ~entry ~session ~writer
+    in
+    W.Result.Submit_input
+      (Input.submit
+         ~actor
+         ~entry
+         ~session
+         ~writer
+         ~authorize
+         ~authorize_run
+         target.intent)
 ;;

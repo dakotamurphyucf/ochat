@@ -99,7 +99,7 @@ external native_write
   -> string
   -> string
   -> bool
-  -> int
+  -> int * string option
   -> int * bool * Native_unix.file_descr
   = "ochat_private_write"
 
@@ -302,15 +302,17 @@ module Directory = struct
         if code = 0 then Ok bytes else Error (Error.make Read (Error.native_code code)))
   ;;
 
-  let write t name bytes ~replace ~fault ~after_native =
+  let write ?staging t name bytes ~replace ~fault ~after_native =
     let operation = if replace then Error.Replace else Error.Create in
-    match bounds operation ~mutation:true (Bytes.length bytes) with
-    | Some error -> Error error
-    | None ->
+    match staging, bounds operation ~mutation:true (Bytes.length bytes) with
+    | Some staging, _ when String.equal name staging ->
+      Error (Error.make operation Invalid_name ~publication:Not_published)
+    | _, Some error -> Error error
+    | _, None ->
       let data = Bytes.to_string bytes in
       with_directory t operation ~mutation:true (fun fd ->
         let code, published, owned =
-          joined (fun () -> native_write fd name data replace fault)
+          joined (fun () -> native_write fd name data replace (fault, staging))
         in
         Fun.protect
           ~finally:(fun () -> if published then close_native owned)
@@ -337,6 +339,14 @@ module Directory = struct
     write t name bytes ~replace:true ~fault:0 ~after_native:Fn.ignore
   ;;
 
+  let create_immutable_staged t ~staging name bytes =
+    write ~staging t name bytes ~replace:false ~fault:0 ~after_native:Fn.ignore
+  ;;
+
+  let replace_metadata_staged t ~staging name bytes =
+    write ~staging t name bytes ~replace:true ~fault:0 ~after_native:Fn.ignore
+  ;;
+
   let delete t name =
     with_directory t Delete ~mutation:true (fun fd ->
       let code, published = joined (fun () -> native_delete fd name fd false) in
@@ -360,17 +370,32 @@ module Directory = struct
       | Before_publication
       | Before_directory_sync
 
+    let fault_code = function
+      | Before_publication -> 1
+      | Before_directory_sync -> 2
+    ;;
+
     let create_with_fault t name bytes ~fault =
+      write t name bytes ~replace:false ~fault:(fault_code fault) ~after_native:Fn.ignore
+    ;;
+
+    let replace_with_fault t name bytes ?fault ~after_native () =
       write
         t
         name
         bytes
-        ~replace:false
-        ~fault:
-          (match fault with
-           | Before_publication -> 1
-           | Before_directory_sync -> 2)
-        ~after_native:Fn.ignore
+        ~replace:true
+        ~fault:(Option.value_map fault ~default:0 ~f:fault_code)
+        ~after_native
+    ;;
+
+    let write_staged_with_fault t ~staging name bytes ~replace ~fault =
+      let fault =
+        match fault with
+        | `Publication fault -> fault_code fault
+        | `Abandon_stage -> 3
+      in
+      write ~staging t name bytes ~replace ~fault ~after_native:Fn.ignore
     ;;
 
     let confirm_absent_with_sync_failure t name =

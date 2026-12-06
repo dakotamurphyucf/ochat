@@ -4,6 +4,9 @@ Start here to build Ochat and configure the model provider. You do not need
 to write OCaml to define an agent, but building Ochat currently requires the
 OCaml toolchain. A daemon is optional; the first tutorial runs in your terminal.
 
+If you already have a provisioned Apple Silicon app, follow the [OChat Desktop
+guide](../guide/desktop.md) to choose a runtime and start a conversation.
+
 ## Before you start
 
 You need Git, an OCaml/opam installation, and a model-provider account with an

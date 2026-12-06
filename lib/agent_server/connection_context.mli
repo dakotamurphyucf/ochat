@@ -54,6 +54,9 @@ end
 
 val authoring_negotiation : t -> Authoring_negotiation.t option
 
+(** Whether the current physical Initialize selected this wire feature. *)
+val feature_selected : t -> string -> bool
+
 (** Nonyielding physical-connection/lease comparison. Reinitialization and
     terminal close revoke an earlier lease atomically; this check grants no
     actor or method authority. *)
@@ -86,6 +89,7 @@ val take_developer_event_failure : t -> (exn * Stdlib.Printexc.raw_backtrace) op
 val mark_initialized
   :  ?version:Agent_protocol.Version.t
   -> ?enabled_features:string list
+  -> ?max_event_bytes:int
   -> t
   -> unit
 
@@ -95,13 +99,54 @@ val mark_initialized
 val try_mark_initialized
   :  ?version:Agent_protocol.Version.t
   -> ?enabled_features:string list
+  -> ?max_event_bytes:int
   -> t
   -> bool
 
+(** Serialize physical Initialize with bounded subscription admission.
+    A pending bounded subscription pins the feature and frame capacity until
+    admission finishes. A successful subscription pins them until the physical
+    connection closes. *)
+val with_initialization
+  :  t
+  -> (unit -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 val protocol_version : t -> Agent_protocol.Version.t option
-val reserve_attachment : t -> (unit, Agent_protocol.Error.t) result
-val release_attachment_reservation : t -> unit
-val register_reserved_attachment : t -> Agent_protocol.Session.Attachment.t -> unit
+
+type subscription =
+  | Unsubscribed
+  | Legacy_subscription
+  | Bounded_subscription
+
+type reservation
+
+(** A bounded subscriber is the sole subscription over its physical connection's
+    lifetime. Legacy-only multiplexing and unsubscribed attachments remain
+    available. Reservations participate in the exclusion before actor effects. *)
+val reserve_attachment
+  :  t
+  -> subscription:subscription
+  -> (reservation, Agent_protocol.Error.t) result
+
+(** Release a pending reservation. Safe after registration has consumed it. *)
+val release_attachment_reservation : t -> reservation -> unit
+
+val bounded_history_cap : t -> int option
+
+val register_reserved_attachment
+  :  t
+  -> reservation
+  -> ?history_budget:Agent_protocol.History_budget.t
+  -> Agent_protocol.Session.Attachment.t
+  -> unit
+
+val attachment_history_budget
+  :  t
+  -> session_id:Agent_protocol.Id.Session.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> Agent_protocol.History_budget.t option
+
 val remove_attachment : t -> Agent_protocol.Id.Attachment.t -> unit
 val remove_session_attachments : t -> Agent_protocol.Id.Session.t -> unit
 

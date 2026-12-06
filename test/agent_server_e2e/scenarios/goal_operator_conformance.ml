@@ -431,6 +431,10 @@ let check ~sw ~env fixture ~spec =
              in
              await row)
          in
+         check
+           (Option.is_none
+              (C.Goal_controls.operator_input_offer controls goal_id |> checked))
+           "automatic timer wait exposed an operator input action";
          let basis, row = one controls in
          let hold =
            command

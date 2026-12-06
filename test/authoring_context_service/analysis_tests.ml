@@ -84,6 +84,36 @@ let%test_unit "failed syntax projection stops at first omitted site" =
   [%test_eq: bool] truncated false
 ;;
 
+let project_build_limits () =
+  Chatml_project_build.Limits.create
+    ~max_work_steps:1_000_000
+    ~max_input_bytes:(Some 64_000)
+    ~document:Document_schema.Limits.default
+  |> Or_error.ok_exn
+;;
+
+let analysis_limits () =
+  Analyze.Limits.create
+    ~max_document_bundle_files:4
+    ~max_document_bundle_bytes:2048
+    ~max_parser_work_steps:100_000
+    ~max_diagnostic_work_steps:100_000
+    ~max_selection_rows:32
+    ~max_retained_selection_source_bytes:(16 * 1024 * 1024)
+    ~max_retained_selection_input_bytes:(16 * 1024 * 1024)
+    ~max_selection_work_steps:1_000_000
+  |> Or_error.ok_exn
+;;
+
+let prefix_limits () =
+  Analyze.Prefix_limits.create
+    ~max_document_bundle_files:4
+    ~max_document_bundle_bytes:2048
+    ~max_parser_work_steps:100_000
+    ~max_host_work_steps:100_000
+  |> Or_error.ok_exn
+;;
+
 let analyzer ?(script_selection = None) owner env =
   Analyze.create
     ~owner
@@ -91,34 +121,18 @@ let analyzer ?(script_selection = None) owner env =
     ~document_dir:(Eio.Stdenv.cwd env)
     ~script_selection
     ~project_metadata:None
-    ~project_build_limits:
-      (Chatml_project_build.Limits.create
-         ~max_work_steps:1_000_000
-         ~max_input_bytes:(Some 64_000)
-         ~document:Document_schema.Limits.default
-       |> Or_error.ok_exn)
-    ~limits:
-      (Analyze.Limits.create
-         ~max_document_bundle_files:4
-         ~max_document_bundle_bytes:2048
-         ~max_parser_work_steps:100_000
-         ~max_diagnostic_work_steps:100_000
-         ~max_selection_rows:32
-         ~max_retained_selection_source_bytes:(16 * 1024 * 1024)
-         ~max_retained_selection_input_bytes:(16 * 1024 * 1024)
-         ~max_selection_work_steps:1_000_000
-       |> Or_error.ok_exn)
+    ~project_build_limits:(project_build_limits ())
+    ~limits:(analysis_limits ())
     ~query_limits:(query_limits ())
-    ~prefix_limits:
-      (Analyze.Prefix_limits.create
-         ~max_document_bundle_files:4
-         ~max_document_bundle_bytes:2048
-         ~max_parser_work_steps:100_000
-         ~max_host_work_steps:100_000
-       |> Or_error.ok_exn)
+    ~prefix_limits:(prefix_limits ())
 ;;
 
-let selected_build ?contract ?(check_identity_boundary = false) body =
+let selected_build
+      ?contract
+      ?(check_identity_boundary = false)
+      ?(replace = fun _ -> None)
+      body
+  =
   let module Fixtures = Chatml_project_build_tests.Fixtures in
   let module Support = Chatml_project_build_tests.Support in
   let fixture = Fixtures.make ?contract () in
@@ -126,16 +140,22 @@ let selected_build ?contract ?(check_identity_boundary = false) body =
   let sources =
     Chatml_prepared_program.sources (Build.prepared base)
     |> List.map ~f:(fun source ->
-      if Captured.Id.equal (Captured.id source) (Captured.id (Fixtures.main fixture))
-      then
+      let id = Captured.id source in
+      let contents =
+        if Captured.Id.equal id (Captured.id (Fixtures.main fixture))
+        then Some body
+        else replace id
+      in
+      match contents with
+      | None -> source
+      | Some contents ->
         Captured.create
-          (Captured.id source)
-          ~contents:body
+          id
+          ~contents
           ~expected_digest:None
           ~max_bytes:None
           ~checkpoint:ignore
-        |> Or_error.ok_exn
-      else source)
+        |> Or_error.ok_exn)
   in
   let build =
     Build.Effective.recompose
@@ -185,6 +205,692 @@ let selected_build ?contract ?(check_identity_boundary = false) body =
     |> ok
   in
   build, selected
+;;
+
+let%expect_test "only a negotiated, exact miss of one configured export offers a repair" =
+  let analyze ~feature ?replace body =
+    let _, selected = selected_build ?replace body in
+    let selection =
+      Selection.Policy.create
+        ~select_script:
+          (fun
+            ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+          Some selected)
+    in
+    let contents =
+      sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} body
+    in
+    Foundation_tests.with_supplied_owner
+      ~contents
+      ~result_bytes:65536
+      ~extra_features:
+        (if feature then [ P.Authoring.Features.diagnostic_repairs ] else [])
+      ~analysis_policy:
+        (Service_tests.analysis_policy
+           ~compilation:
+             { Chatml_compilation.wall_seconds = 10.; max_source_bytes = 512 * 1024 }
+           ())
+      (fun owner actor connection expected env ->
+         let semantic = analyzer ~script_selection:(Some selection) owner env in
+         let request =
+           A.Analyze.Request.create
+             ~context:expected
+             ~target:(A.Target.selected_script "s" |> ok)
+           |> ok
+         in
+         let result = Analyze.analyze semantic ~actor ~connection request |> ok in
+         contents, A.Analyze.to_json result |> A.Analyze.of_json |> ok)
+  in
+  let inspect (contents, result) =
+    match result with
+    | A.Analyze.Failed { diagnostics = [ diagnostic ]; _ } ->
+      (match A.Diagnostic.repair diagnostic with
+       | None -> print_endline "diagnostic only"
+       | Some repair ->
+         let range = A.Diagnostic.Repair.range repair in
+         let source = A.Byte_range.source range in
+         let start = A.Byte_range.start_byte range in
+         let stop = A.Byte_range.end_byte range in
+         let replacement = A.Diagnostic.Repair.replacement repair in
+         printf
+           "%s: %s → %s\n"
+           (Captured.Id.relative_path (P.Authoring.Source.id source))
+           (String.sub contents ~pos:start ~len:(stop - start))
+           replacement)
+    | A.Analyze.Complete { diagnostics = []; _ } -> print_endline "checked clean"
+    | _ -> failwith "unexpected configured export analysis result"
+  in
+  let typo = "let main input = let ignored = Imported.valu in Task.pure(input)" in
+  inspect (analyze ~feature:true typo);
+  inspect (analyze ~feature:false typo);
+  let replace id =
+    match Captured.Id.package_namespace id, Captured.Id.relative_path id with
+    | "lib", "src/util.chatml" -> Some "let value = 1;; let valud = 2"
+    | "lib", "src/util.chatmli" -> Some "val value : int;; val valud : int"
+    | _ -> None
+  in
+  inspect (analyze ~feature:true ~replace typo);
+  inspect
+    (analyze
+       ~feature:true
+       "let main input = let row = { value = 1 } in let ignored = row.valu in \
+        Task.pure(input)");
+  inspect
+    (analyze
+       ~feature:true
+       "let main input = let ignored = Imported.value in Task.pure(input)");
+  [%expect
+    {|
+    draft.chatmd: valu → value
+    diagnostic only
+    diagnostic only
+    diagnostic only
+    checked clean
+    |}]
+;;
+
+let%expect_test "Initialize negotiates navigation and preserves checked site provenance" =
+  let module Support = Agent_server_test_support in
+  let module Daemon = Agent_server.Daemon in
+  let module Policy = Agent_server.Authoring_installation.Host_policy in
+  let module Client = Agent_client.Authoring in
+  let module Features = P.Authoring.Features in
+  let compiled =
+    {|let main input = let marker = "😀" in let ignored = Imported.value in Task.pure(input)|}
+  in
+  let authored =
+    String.substr_replace_first compiled ~pattern:"main input" ~with_:"main inRAW|put|RAW"
+  in
+  let contents =
+    sprintf
+      "<user>Authoring fixture.</user>\r\n\
+       <script id=\"s\" language=\"chatml\" kind=\"tool\">%s</script>"
+      authored
+  in
+  let _, selected = selected_build compiled in
+  let allowed = ref true in
+  let after_query_borrow = ref Fn.id in
+  let selection =
+    Selection.Policy.create
+      ~select_script:
+        (fun
+          ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+        !after_query_borrow ();
+        Option.some_if !allowed selected)
+  in
+  let semantic_extensions =
+    [ Features.binding_navigation
+    ; Features.diagnostic_repairs
+    ; Features.authored_type_at
+    ; Features.configured_exports
+    ]
+  in
+  let core_and_semantic = [ Features.core; Features.semantic ] in
+  let initialize connection ~features ~expected =
+    let initialized =
+      Agent_client.Session_handle.initialize_with_features
+        connection
+        ~implementation_name:"authoring-navigation-test"
+        ~implementation_version:"1"
+        ~features
+      |> Support.protocol_ok
+    in
+    let has_feature = List.mem initialized.enabled_features ~equal:String.equal in
+    [%test_eq: string list]
+      (List.filter (core_and_semantic @ semantic_extensions) ~f:has_feature)
+      expected
+  in
+  let qualify_first_use connection client ~dispatch_current ~analyze_disjoint ~selected =
+    let document body =
+      sprintf "<script id=\"s\" language=\"chatml\" kind=\"tool\">%s\n</script>" body
+    in
+    let source_and_context context =
+      let source =
+        match P.Authoring.Context.basis context with
+        | Document { source; _ } -> source
+        | Project _ -> failwith "authoring fixture did not open the document"
+      in
+      source, P.Authoring.Context.Expected.of_view context
+    in
+    let target = A.Target.selected_script "s" |> Support.protocol_ok in
+    let source, context =
+      P.Authoring.Context.Open_request.create_supplied_document
+        ~member:"draft.chatmd"
+        ~default_environment:None
+        ~contents:(document "let seed = 1;; let main input = Task.pure(input)")
+      |> Support.protocol_ok
+      |> Client.open_context client
+      |> Support.protocol_ok
+      |> source_and_context
+    in
+    (match
+       A.Analyze.Request.create ~context ~target
+       |> Support.protocol_ok
+       |> Client.analyze client
+       |> Support.protocol_ok
+     with
+     | Complete _ -> ()
+     | _ -> failwith "first-use fixture did not retain a checked selected script");
+    let version =
+      P.Authoring.Document.Version_request.create
+        ~context
+        ~source_id:(P.Authoring.Source.id source)
+      |> Support.protocol_ok
+      |> Client.document_version client
+      |> Support.protocol_ok
+    in
+    let replace expected ~next_editor_revision ~contents =
+      P.Authoring.Document.Replace_request.create
+        ~expected
+        ~next_editor_revision
+        ~contents
+      |> Support.protocol_ok
+      |> Client.replace_document client
+      |> Support.protocol_ok
+    in
+    let prefix_request (draft : P.Authoring.Document.Result.t) contents member =
+      let source, context = source_and_context draft.context in
+      let caret =
+        String.substr_index_exn contents ~pattern:member + String.length member
+      in
+      A.Prefix.Request.create ~context ~target ~source ~cursor_byte:caret
+      |> Support.protocol_ok
+    in
+    let analyzed_draft draft contents member =
+      prefix_request draft contents member
+      |> Client.analyze_prefix client
+      |> Support.protocol_ok
+    in
+    let contents = document "let seed = 1;; let main input = Imported." in
+    let draft = replace version ~next_editor_revision:1 ~contents in
+    let prefix = analyzed_draft draft contents "Imported." in
+    let provisional =
+      match prefix with
+      | Provisional provisional -> provisional
+      | Unavailable { reason; _ } ->
+        failwith (Sexp.to_string_hum (A.Prefix.sexp_of_unavailable reason))
+    in
+    let native = A.Prefix.full_source provisional in
+    let byte_offset = A.Prefix.cursor_byte provisional in
+    let make_query ~source ~byte_offset =
+      Q.Request.create
+        ~evidence:(Provisional provisional)
+        ~source
+        ~byte_offset
+        ~kind:Check_configured_exports
+        ~max_items:1
+    in
+    let query_on_connection request =
+      Agent_client.Connection.request_without_history
+        connection
+        (Authoring (Query request))
+    in
+    let expect_error code = function
+      | Error { P.Error.code = actual; _ } -> [%test_eq: P.Error.code] actual code
+      | Ok _ -> failwith "unexpected configured-export success"
+    in
+    expect_error
+      Invalid_request
+      (make_query ~source:native ~byte_offset:(byte_offset - 1));
+    expect_error
+      Invalid_request
+      (make_query ~source:(A.Prefix.prefix_source provisional) ~byte_offset);
+    let request =
+      make_query ~source:native ~byte_offset
+      |> Support.protocol_ok
+      |> Q.Request.to_json
+      |> Q.Request.of_json
+      |> Support.protocol_ok
+    in
+    let checked_member request =
+      let result =
+        Client.query_semantics client request
+        |> Support.protocol_ok
+        |> Q.to_json
+        |> Q.of_json
+        |> Support.protocol_ok
+      in
+      assert (Q.Request.equal (Q.request result) request);
+      match Q.payload result with
+      | Configured_exports_result
+          (Checked_members { items = [ member ]; truncated = false }) ->
+        [%test_eq: string] member.name "value";
+        [%test_eq: string] (Q.Display.text member.signature) "int";
+        member
+      | _ -> failwith "first use did not return the checked public import"
+    in
+    let next_contents = document "let answer = Imported.va" in
+    if selected
+    then (
+      let member = checked_member request in
+      let with_name name =
+        Q.create
+          ~request
+          ~payload:
+            (Configured_exports_result
+               (Checked_members { items = [ { member with name } ]; truncated = false }))
+      in
+      List.iter [ "_"; "let"; "bad.name"; "bad\nname"; "@member"; "café" ] ~f:(fun name ->
+        expect_error Invalid_request (with_name name));
+      ignore (with_name "Upper_module" |> Support.protocol_ok : Q.t);
+      Exn.protect
+        ~finally:(fun () -> allowed := true)
+        ~f:(fun () ->
+          allowed := false;
+          match Client.query_semantics client request with
+          | Error error ->
+            [%test_eq: P.Authoring.Failure.reason]
+              (P.Authoring.Failure.classify error)
+              Environment_unavailable
+          | Ok _ -> failwith "revoked script selection disclosed exports");
+      let next_draft =
+        replace draft.version ~next_editor_revision:2 ~contents:next_contents
+      in
+      expect_error Conflict (Client.query_semantics client request);
+      (match query_on_connection request with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Stale_context
+       | Ok _ -> failwith "edited source reused its previous export query");
+      (match analyzed_draft next_draft next_contents "Imported.va" with
+       | Provisional provisional ->
+         [%test_eq: int] (A.Prefix.end_byte provisional) 0;
+         [%test_eq: int]
+           (P.Authoring.Source.byte_length (A.Prefix.prefix_source provisional))
+           0;
+         let authored = A.Prefix.authored_request provisional |> Option.value_exn in
+         [%test_eq: int]
+           (A.Prefix.Authored_request.cursor_byte authored)
+           (String.substr_index_exn next_contents ~pattern:"Imported.va" + 11);
+         let request =
+           Q.Request.create
+             ~evidence:(Provisional provisional)
+             ~source:(A.Prefix.full_source provisional)
+             ~byte_offset:(A.Prefix.cursor_byte provisional)
+             ~kind:Check_configured_exports
+             ~max_items:1
+           |> Support.protocol_ok
+         in
+         ignore (checked_member request : Q.configured_member);
+         let replacement = ref None in
+         (after_query_borrow
+          := fun () ->
+               after_query_borrow := Fn.id;
+               let request = prefix_request next_draft next_contents "Imported.va" in
+               (* Use the same initialized server lease while the first Client
+                  holds its request lock. The daemon still checks authority. *)
+               match
+                 dispatch_current
+                   (P.Command.Authoring (P.Authoring.Wire.Request.Prefix request))
+                 |> Support.protocol_ok
+               with
+               | P.Public.Result.Non_history result ->
+                 (match P.Public.Result.Non_history.value result with
+                  | P.Method_result.Authoring (P.Authoring.Wire.Response.Prefix next) ->
+                    replacement := Some next
+                  | _ -> failwith "the second request returned a non-Prefix result")
+               | _ -> failwith "Prefix exposed an unexpected public response");
+         let superseded =
+           Exn.protect
+             ~finally:(fun () -> after_query_borrow := Fn.id)
+             ~f:(fun () -> Client.query_semantics client request)
+         in
+         (match superseded with
+          | Error error ->
+            [%test_eq: P.Authoring.Failure.reason]
+              (P.Authoring.Failure.classify error)
+              Stale_context
+          | Ok _ -> failwith "a newer prefix left its old provisional result available");
+         let request =
+           match Option.value_exn !replacement with
+           | Provisional provisional ->
+             Q.Request.create
+               ~evidence:(Provisional provisional)
+               ~source:(A.Prefix.full_source provisional)
+               ~byte_offset:(A.Prefix.cursor_byte provisional)
+               ~kind:Check_configured_exports
+               ~max_items:1
+             |> Support.protocol_ok
+           | Unavailable _ -> failwith "the current draft could not publish a new prefix"
+         in
+         let member = checked_member request in
+         let disjoint_finished = ref false in
+         (after_query_borrow
+          := fun () ->
+               after_query_borrow := Fn.id;
+               analyze_disjoint ();
+               disjoint_finished := true);
+         let overlapping =
+           Exn.protect
+             ~finally:(fun () -> after_query_borrow := Fn.id)
+             ~f:(fun () -> Client.query_semantics client request)
+         in
+         assert !disjoint_finished;
+         let observed = overlapping |> Support.protocol_ok |> Q.payload in
+         (match observed with
+          | Configured_exports_result
+              (Checked_members { items = [ found ]; truncated = false }) ->
+            [%test_eq: string] found.name member.name;
+            [%test_eq: string]
+              (Q.Display.text found.signature)
+              (Q.Display.text member.signature)
+          | _ -> failwith "disjoint diagnostics changed the checked members");
+         ignore (checked_member request : Q.configured_member);
+         print_endline
+           "configured query survived disjoint analysis and rejected replaced evidence"
+       | _ -> failwith "first-statement member fragment did not acquire an empty prefix");
+      print_endline
+        "first-use public exports were exact and invalidated by authority and edit")
+    else (
+      expect_error Incompatible_protocol (Client.query_semantics client request);
+      expect_error Method_not_found (query_on_connection request);
+      let next_draft =
+        replace draft.version ~next_editor_revision:2 ~contents:next_contents
+      in
+      (match analyzed_draft next_draft next_contents "Imported.va" with
+       | Unavailable { reason = Prefix_rejected _; _ } -> ()
+       | _ -> failwith "unselected configured feature changed ordinary Prefix");
+      print_endline
+        "unselected configured exports were unavailable; checked prefix worked")
+  in
+  let qualify connection ~dispatch_current ~analyze_disjoint ~navigation_selected =
+    let features =
+      if navigation_selected
+      then
+        core_and_semantic
+        @ [ Features.binding_navigation
+          ; Features.diagnostic_repairs
+          ; Features.authored_type_at
+          ]
+      else core_and_semantic @ [ Features.configured_exports ]
+    in
+    initialize connection ~features ~expected:features;
+    let client = Client.create connection |> Support.protocol_ok in
+    qualify_first_use
+      connection
+      client
+      ~dispatch_current
+      ~analyze_disjoint
+      ~selected:(not navigation_selected);
+    let context =
+      P.Authoring.Context.Open_request.create_supplied_document
+        ~member:"draft.chatmd"
+        ~default_environment:None
+        ~contents
+      |> Support.protocol_ok
+      |> Client.open_context client
+      |> Support.protocol_ok
+      |> P.Authoring.Context.Expected.of_view
+    in
+    let analysis =
+      A.Analyze.Request.create
+        ~context
+        ~target:(A.Target.selected_script "s" |> Support.protocol_ok)
+      |> Support.protocol_ok
+    in
+    let evidence, authored_source, compiled_source =
+      match Client.analyze client analysis |> Support.protocol_ok with
+      | Complete { capture; snapshot; validated_graph; _ } ->
+        (match A.Capture.target capture with
+         | Script_input target ->
+           ( Q.Certified { capture; snapshot; validated_graph }
+           , A.Target.document_source target
+           , A.Target.selected_script_source target )
+         | Project_input -> failwith "public Analyze lost its selected script")
+      | _ -> failwith "public Analyze did not obtain checked evidence"
+    in
+    let query_request ~source ~byte_offset kind =
+      Q.Request.create ~evidence ~source ~byte_offset ~kind ~max_items:1
+      |> Support.protocol_ok
+    in
+    let authored_declaration pattern prefix =
+      query_request
+        ~source:authored_source
+        ~byte_offset:(String.substr_index_exn contents ~pattern + String.length prefix)
+        (Navigate { purpose = Declaration; coordinates = Authored_document; after = None })
+    in
+    let use_offset =
+      String.substr_index_exn compiled ~pattern:"Task.pure(input)"
+      + String.length "Task.pure("
+    in
+    (match
+       query_request ~source:compiled_source ~byte_offset:use_offset Q.References
+       |> Client.query_semantics client
+       |> Support.protocol_ok
+       |> Q.payload
+     with
+     | References_result (Available { items = [ reference ]; truncated = false }) ->
+       let native = Q.Item.reference_selection reference |> A.Site.native in
+       assert (P.Authoring.Source.equal (A.Byte_range.source native) compiled_source);
+       [%test_eq: int * int]
+         (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+         (use_offset, use_offset + String.length "input")
+     | _ -> failwith "legacy References lost the checked use");
+    let parameter = authored_declaration "Task.pure(input)" "Task.pure(" in
+    let authored_type byte_offset =
+      query_request ~source:authored_source ~byte_offset Q.Authored_type_at
+    in
+    let emoji = String.substr_index_exn contents ~pattern:"😀" in
+    if navigation_selected
+    then (
+      let one_destination = function
+        | Q.Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+          -> site
+        | _ -> failwith "Navigate did not return exactly one checked declaration"
+      in
+      let parameter =
+        Client.query_semantics client parameter
+        |> Support.protocol_ok
+        |> Q.payload
+        |> one_destination
+      in
+      let native = A.Site.native parameter in
+      let start =
+        String.substr_index_exn compiled ~pattern:"main input" + String.length "main "
+      in
+      assert (P.Authoring.Source.equal (A.Byte_range.source native) compiled_source);
+      [%test_eq: int * int]
+        (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+        (start, start + String.length "input");
+      (match A.Site.projection parameter with
+       | Some (Approximate_declaration _) -> ()
+       | _ -> failwith "discontinuous declaration lost its attribution");
+      let imported = authored_declaration "Imported.value" "Imported." in
+      let destination =
+        Client.query_semantics client imported
+        |> Support.protocol_ok
+        |> Q.payload
+        |> one_destination
+        |> A.Site.native
+      in
+      let source = A.Byte_range.source destination in
+      let id = P.Authoring.Source.id source in
+      [%test_eq: string] (Captured.Id.package_namespace id) "lib";
+      [%test_eq: string] (Captured.Id.relative_path id) "src/util.chatml";
+      let implementation = "let value = 1" in
+      let declaration_start = String.substr_index_exn implementation ~pattern:"value" in
+      assert (
+        Captured.Digest.equal
+          (P.Authoring.Source.digest source)
+          (Captured.Digest.of_contents implementation ~checkpoint:ignore));
+      [%test_eq: int * int]
+        (A.Byte_range.start_byte destination, A.Byte_range.end_byte destination)
+        (declaration_start, declaration_start + String.length "value");
+      let query_authored_type byte_offset =
+        Client.query_semantics client (authored_type byte_offset)
+      in
+      (match query_authored_type emoji |> Support.protocol_ok |> Q.payload with
+       | Type_result (Selected display) ->
+         [%test_eq: string] (Q.Display.text display) "string"
+       | _ -> failwith "authored type query lost the real Unicode string literal");
+      let raw_delimiter = String.substr_index_exn contents ~pattern:"RAW|" in
+      List.iter
+        [ 0; raw_delimiter + 1 ]
+        ~f:(fun byte_offset ->
+          match query_authored_type byte_offset |> Support.protocol_ok |> Q.payload with
+          | No_exact_authored_point -> ()
+          | _ -> failwith "an unmapped ChatMD point acquired a compiled type");
+      List.iter
+        [ emoji + 1; String.substr_index_exn contents ~pattern:"\r\n" + 1 ]
+        ~f:(fun byte_offset ->
+          match query_authored_type byte_offset with
+          | Error { code = Invalid_request; _ } -> ()
+          | _ -> failwith "a split scalar or CRLF was accepted as an authored point");
+      allowed := false;
+      (match Client.query_semantics client imported with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Environment_unavailable
+       | Ok _ -> failwith "revoked script navigation returned source evidence");
+      (match query_authored_type emoji with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Environment_unavailable
+       | Ok _ -> failwith "revoked authored type query returned checked evidence");
+      print_endline "selected navigation preserved declarations and current authority")
+    else (
+      (* The typed client rejects this request locally when navigation was not
+         selected. Send it through the initialized connection to test the server. *)
+      List.iter
+        [ parameter; authored_type emoji ]
+        ~f:(fun request ->
+          match
+            Agent_client.Connection.request_without_history
+              connection
+              (Authoring (Query request))
+          with
+          | Error { code = Method_not_found; message; _ } ->
+            [%test_eq: string] message "authoring method unavailable"
+          | Error error -> raise_s [%sexp (error : P.Error.t)]
+          | Ok _ -> failwith "an unselected semantic extension returned checked evidence");
+      print_endline "unselected navigation was unavailable; References worked")
+  in
+  Eio_main.run (fun env ->
+    let root = Support.temporary_root env in
+    let directory = Eio.Path.(env#fs / root) in
+    Exn.protect
+      ~finally:(fun () -> Eio.Path.rmtree directory)
+      ~f:(fun () ->
+        let prompt = "authoring.chatmd" in
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(directory / prompt)
+          "<developer>Authoring negotiation fixture.</developer>";
+        let defaults = { Daemon.default_options with startup_mode = Operator_only } in
+        let semantic =
+          Policy.Semantic.create
+            ~script_selection:(Some selection)
+            ~project_metadata:None
+            ~project_build_limits:(project_build_limits ())
+            ~limits:(analysis_limits ())
+            ~prefix_limits:(prefix_limits ())
+            ~query_limits:(query_limits ())
+            ~document_dir:directory
+        in
+        let authoring =
+          Policy.basic_supplied ~initialize_limits:defaults.protocol_limits
+          |> Support.protocol_ok
+          |> Policy.with_semantic ~semantic
+          |> Support.protocol_ok
+        in
+        Eio.Switch.run (fun sw ->
+          let daemon =
+            Daemon.start
+              ~sw
+              ~env
+              ~config:(Support.config root root (Filename.concat root prompt))
+              ~tool_dir:root
+              ~home:root
+              ~process_start_identity:None
+              ~options:{ defaults with authoring = Some authoring }
+              ()
+            |> Support.protocol_ok
+          in
+          Exn.protect
+            ~finally:(fun () -> Daemon.shutdown daemon |> Support.protocol_ok)
+            ~f:(fun () ->
+              let principal =
+                Support.principal_with_scopes "pri_authoring_navigation" P.Scope.Set.empty
+              in
+              let actor = Operator_authorization.trusted_local principal in
+              let with_connection f =
+                let context =
+                  Agent_server.Connection_context.create_authenticated
+                    ~actor
+                    ~connection_id:P.Id.Transaction.(create () |> to_string)
+                    ~transport:In_memory
+                    ~publish_notification:ignore
+                    ~max_attachments:8
+                in
+                let dispatch command =
+                  Agent_server.Dispatcher.dispatch_command
+                    (Daemon.dispatcher daemon)
+                    ~context
+                    command
+                in
+                let connection =
+                  Agent_client.In_memory.create
+                    ~notifications:(Eio.Stream.create 8)
+                    ~request:dispatch
+                    ~close:(fun () -> Daemon.close_connection daemon context)
+                in
+                Exn.protect
+                  ~finally:(fun () -> Agent_client.Connection.close connection)
+                  ~f:(fun () -> f connection dispatch)
+              in
+              with_connection (fun connection _ ->
+                initialize
+                  connection
+                  ~features:(Features.core :: semantic_extensions)
+                  ~expected:[ Features.core ]);
+              List.iter [ false; true ] ~f:(fun navigation_selected ->
+                with_connection (fun connection dispatch_current ->
+                  with_connection (fun background _ ->
+                    initialize
+                      background
+                      ~features:core_and_semantic
+                      ~expected:core_and_semantic;
+                    let client = Client.create background |> Support.protocol_ok in
+                    let context =
+                      P.Authoring.Context.Open_request.create_supplied_document
+                        ~member:"independent-diagnostics.chatmd"
+                        ~default_environment:None
+                        ~contents
+                      |> Support.protocol_ok
+                      |> Client.open_context client
+                      |> Support.protocol_ok
+                      |> P.Authoring.Context.Expected.of_view
+                    in
+                    let request =
+                      A.Analyze.Request.create
+                        ~context
+                        ~target:(A.Target.selected_script "s" |> Support.protocol_ok)
+                      |> Support.protocol_ok
+                    in
+                    let analyze_disjoint () =
+                      match Client.analyze client request |> Support.protocol_ok with
+                      | Complete _ -> ()
+                      | _ ->
+                        failwith
+                          "independent diagnostics did not produce checked evidence"
+                    in
+                    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 20. (fun () ->
+                      qualify
+                        connection
+                        ~dispatch_current
+                        ~analyze_disjoint
+                        ~navigation_selected))))))));
+  [%expect
+    {|
+    configured query survived disjoint analysis and rejected replaced evidence
+    first-use public exports were exact and invalidated by authority and edit
+    unselected navigation was unavailable; References worked
+    unselected configured exports were unavailable; checked prefix worked
+    selected navigation preserved declarations and current authority
+    |}]
 ;;
 
 let selected_assistance owner selection =

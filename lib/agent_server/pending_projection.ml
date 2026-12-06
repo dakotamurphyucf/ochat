@@ -17,7 +17,7 @@ let require principal =
 
 let history principal (entry : H.t) =
   match entry.body with
-  | Visible _ | Redacted _ -> Ok entry
+  | Visible _ | Redacted _ | Oversized _ -> Ok entry
   | Full payload ->
     if P.Principal.has_scope principal View_security_state
     then Ok entry

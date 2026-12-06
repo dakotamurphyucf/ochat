@@ -40,8 +40,8 @@ module Top_level_prefix : sig
 
   type error = Invalid_cursor
 
-  (** Keep only the latest completed top-level end at or before [cursor_byte].
-      Parse/lex failures after that boundary preserve it. Every scanned input
+  (** Record the latest completed top-level end at or before [cursor_byte]
+      and its preceding statement boundary. Parse/lex failures preserve both. Every scanned input
       chunk, token and completed reduction polls [checkpoint]; its exceptions
       propagate unchanged. No recovery tokens or alternate grammar are used. *)
   val find
@@ -52,7 +52,33 @@ module Top_level_prefix : sig
 
   val full_source : t -> Chatml_source.t
   val end_byte : t -> int
+
+  (** The preceding completed top-level statement, including any following
+      top-level separators before the last statement. *)
+  val previous_end_byte : t -> int option
 end
+
+type configured_qualifier =
+  { name : string
+  ; member_prefix : string
+  ; qualifier_start : int
+  ; member_start : int
+  }
+
+(** Witness a contiguous direct [Module.member] token prefix at the caret
+    in the exact suffix after a caller-verified top-level boundary. The lexer
+    rejects uncertain scope and ambiguous type syntax in that suffix.
+    With [top_level_only] the exact leading tokens must be the qualifier or
+    a simple [let name =] followed immediately by that qualifier. The lexer
+    ignores whitespace and comments. [charge] accounts
+    for tokens and skipped bytes, including comments and strings. *)
+val configured_qualifier
+  :  ?top_level_only:bool
+  -> Chatml_source.t
+  -> after_byte:int
+  -> cursor_byte:int
+  -> charge:(int -> unit)
+  -> configured_qualifier option
 
 (** Parse the exact captured bytes with invocation-owned token coordinates on
     formerly unlocated name nodes. Bounds cover metadata only. Failed parsing or

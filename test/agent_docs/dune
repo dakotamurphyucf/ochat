@@ -27,7 +27,37 @@
   ../../dune-project
   ../../ochat.opam
   ../../DEVELOPMENT.md
+  ../../tooling/darwin-arm64/README.md
   ../../tooling/opam-overlay/README.md
+  ../../tooling/gpuio-preview/dune
+  ../../tooling/gpuio-preview/macos_probe.ml
+  ../../.github/workflows/website.yml
+  ../../.github/scripts/desktop-policy.mjs
+  ../../.github/scripts/release-gate.mjs
+  ../../.github/tests/desktop-ci.test.mjs
+  ; These Desktop source paths are inputs to the link checker only.
+  ../../desktop/README.md
+  ../../desktop/pins.json
+  ../../desktop/qualification.py
+  ../../desktop/acceptance/studio_completion_lease.py
+  ../../desktop/acceptance/studio_sensitive_input.py
+  ../../desktop/controller/session_controller.mli
+  ../../desktop/controller/session_runtime.mli
+  ../../desktop/studio/trace_service.mli
+  ../../desktop/studio/remote_working_copy.mli
+  ../../desktop/studio/studio_portable_project.mli
+  ../../desktop/studio/studio_source_kind.mli
+  ../../desktop/studio/native/source_preview.mli
+  ../../desktop/studio/native/trace_panel.mli
+  ../../desktop/app/studio_analysis.mli
+  ../../desktop/app/studio_analysis_scope.mli
+  ../../desktop/app/studio_host_services.mli
+  ../../desktop/studio/analysis_queue.mli
+  ../../desktop/studio/repl_service.mli
+  ../../desktop/studio/run_capture.mli
+  ../../desktop/studio/native/repl_workspace.mli
+  ../../desktop/studio/tests/repl_acceptance.ml
+  ../../desktop/studio/tests/repl_acceptance.py
   (source_tree ../../assets))
  (action
   (run %{exe:docs_check.exe} %{workspace_root}

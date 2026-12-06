@@ -465,7 +465,7 @@ let%expect_test "Run decisions are covered only on actual moderator surfaces" =
           assert (List.mem [ "one_off_v1"; "tool_v1" ] surface_id ~equal:String.equal);
           false
         | _ :: _ ->
-          assert (Int.equal (List.length targets) 4);
+          assert (Int.equal (List.length targets) 5);
           let coverage = V.audit corpus ~targets ~mappings |> ok in
           V.require_complete coverage |> ok;
           let remainder = List.tl_exn mappings in
@@ -479,7 +479,7 @@ let%expect_test "Run decisions are covered only on actual moderator surfaces" =
     {|
     (one_off_v1 0 false)
     (tool_v1 0 false)
-    (moderator_v1 4 true)
-    (delegated_moderator_v1 4 true)
+    (moderator_v1 5 true)
+    (delegated_moderator_v1 5 true)
     |}]
 ;;

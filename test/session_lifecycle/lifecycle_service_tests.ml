@@ -179,6 +179,7 @@ let%expect_test
                  ; requested_mode = Read_write
                  ; subscribe = false
                  ; after_sequence = None
+                 ; history_budget = None
                  ; reclaim_token = None
                  ; idempotency_key = key "before-resume"
                  })
@@ -229,6 +230,7 @@ let%expect_test
                    ; requested_mode = Read_write
                    ; subscribe = false
                    ; after_sequence = None
+                   ; history_budget = None
                    ; reclaim_token = None
                    ; idempotency_key = key "after-resume"
                    })
@@ -288,6 +290,393 @@ let%expect_test
     (Automatic Stopped true Automatic 0)
     (true true true 0)
     |}]
+;;
+
+let%expect_test "retained archive and removal use the exact cold incarnation and receipt" =
+  Eio_main.run (fun env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let root = temporary_root env in
+    Exn.protect
+      ~finally:(fun () ->
+        Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / root))
+      ~f:(fun () ->
+        let module D = L.Retained_delete in
+        let module Registry = Agent_server.Session_registry in
+        let workspace = Filename.concat root "workspace" in
+        let prompt = Filename.concat root "root.chatmd" in
+        Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / workspace);
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(Eio.Stdenv.fs env / prompt)
+          "<developer>Retained lifecycle fixture.</developer>";
+        let configuration = config root workspace prompt in
+        let calls = ref 0 in
+        let fault = Lifecycle_faults.create () in
+        let fault_env = Lifecycle_faults.wrap_env fault env in
+        let original_principal = principal () in
+        let checked_status expected result =
+          [%test_eq: string] expected (status result)
+        in
+        let connect daemon ~principal ~guard ~receive =
+          let notifications = Eio.Stream.create 4 in
+          let context =
+            Agent_server.Connection_context.create_authenticated
+              ~actor:(Operator_authorization.guarded ~principal ~is_current:guard)
+              ~connection_id:(P.Id.Attachment.create () |> P.Id.Attachment.to_string)
+              ~transport:In_memory
+              ~publish_notification:(Eio.Stream.add notifications)
+              ~max_attachments:8
+          in
+          let raw =
+            Agent_server.Dispatcher.dispatch_command
+              (Agent_server.Daemon.dispatcher daemon)
+              ~context
+          in
+          let client =
+            C.In_memory.create
+              ~request:(fun command -> receive command (raw command))
+              ~notifications
+              ~close:(fun () -> Agent_server.Daemon.close_connection daemon context)
+          in
+          client, raw
+        in
+        let initialize client features =
+          C.Session_handle.initialize_with_features
+            client
+            ~implementation_name:"retained-lifecycle-fixture"
+            ~implementation_version:"dev"
+            ~features
+          |> protocol_ok
+          |> ignore;
+          C.Connection.initialization client |> Option.value_exn
+        in
+        let expected snapshot = L.Observation.expected (observation snapshot) in
+        let retained ~expected ~policy ~key_text =
+          D.create
+            ~expected
+            ~policy
+            ~confirmation:
+              (L.Expected.reference expected
+               |> P.Session_ref.session_id
+               |> P.Id.Session.to_string)
+            ~idempotency_key:(key key_text)
+          |> protocol_ok
+        in
+        let invoke client ~initialized_as =
+          C.Admin.delete_retained_session client ~initialized_as
+        in
+        let compare_result original replay =
+          assert (
+            Jsonaf.exactly_equal (L.Result.to_json original) (L.Result.to_json replay))
+        in
+        let first, second, ordinary =
+          Eio.Switch.run (fun sw ->
+            let daemon = start_daemon sw env ~root ~configuration calls in
+            let client = connection daemon original_principal in
+            ignore (initialize client [] : P.Initialize.Response.t);
+            let archive_fixture key_text =
+              let session, attachment = create_session ~key:key_text client in
+              let current = inspect client session.id in
+              C.Connection.request_without_history
+                client
+                (Session_delete
+                   { session_id = session.id
+                   ; attachment_id = attachment.id
+                   ; expected_revision = current.revision
+                   ; policy = Archive
+                   ; confirmation = P.Id.Session.to_string session.id
+                   ; idempotency_key = key (key_text ^ "-archive")
+                   })
+              |> protocol_ok
+              |> ignore;
+              session.id
+            in
+            let first = archive_fixture "retained-archive-target" in
+            let second = archive_fixture "retained-remove-target" in
+            let ordinary, _ = create_session ~key:"unrelated-retained-test" client in
+            C.Connection.close client;
+            Agent_server.Daemon.shutdown daemon |> protocol_ok;
+            first, second, ordinary.id)
+        in
+        let remove_request, removed_result =
+          Eio.Switch.run (fun sw ->
+            let daemon = start_daemon sw fault_env ~root ~configuration calls in
+            let registry = Agent_server.Daemon.registry daemon in
+            let authorized = ref true in
+            let lost = ref None in
+            let requested_remove = ref false in
+            let receive command result =
+              match command, result with
+              | ( P.Command.Session_retained_delete { policy = Remove; _ }
+                , Ok (P.Public.Result.Non_history result) )
+                when !requested_remove ->
+                requested_remove := false;
+                (match P.Public.Result.Non_history.value result with
+                 | P.Method_result.Session_retained_delete applied -> lost := Some applied
+                 | _ -> failwith "unexpected removal response");
+                Error
+                  (P.Error.create
+                     Interrupted
+                     ~message:"fixture discarded published reply"
+                     ~retryable:false
+                     ())
+              | _, _ -> result
+            in
+            let client, _ =
+              connect
+                daemon
+                ~principal:original_principal
+                ~guard:(fun () -> !authorized)
+                ~receive
+            in
+            let recovery, raw =
+              connect
+                daemon
+                ~principal:original_principal
+                ~guard:(fun () -> true)
+                ~receive:(fun _ result -> result)
+            in
+            let reduced =
+              principal_with_scopes
+                (P.Id.Principal.to_string original_principal.id)
+                (Set.remove original_principal.scopes P.Scope.Delete_sessions)
+            in
+            let unauthorized, _ =
+              connect
+                daemon
+                ~principal:reduced
+                ~guard:(fun () -> true)
+                ~receive:(fun _ result -> result)
+            in
+            let original_init = initialize client [ D.feature ] in
+            let ordinary_before = inspect client ordinary in
+            let archived_before = inspect client first in
+            let old_archive =
+              retained
+                ~expected:(expected archived_before)
+                ~policy:Archive
+                ~key_text:"old-archive-anchor"
+            in
+            ignore (initialize recovery [] : P.Initialize.Response.t);
+            checked_status
+              "incompatible_protocol"
+              (raw (Session_retained_delete old_archive));
+            let recovery_init = initialize recovery [ D.feature ] in
+            checked_status
+              "interrupted"
+              (invoke recovery ~initialized_as:original_init old_archive);
+            let reduced_init = initialize unauthorized [ D.feature ] in
+            checked_status
+              "permission_denied"
+              (invoke unauthorized ~initialized_as:reduced_init old_archive);
+            authorized := false;
+            checked_status
+              "permission_denied"
+              (invoke client ~initialized_as:original_init old_archive);
+            authorized := true;
+            let restore =
+              lifecycle_request ~key_text:"retain-with-explicit-resume" archived_before
+            in
+            C.Admin.restore_session client restore |> protocol_ok |> ignore;
+            let restored = inspect client first in
+            checked_status
+              "conflict"
+              (invoke client ~initialized_as:original_init old_archive);
+            assert (rejected_receipt client (Session_retained_delete old_archive));
+            assert (Option.is_none (Registry.find registry first));
+            let foreign_expected =
+              L.Expected.create
+                ~reference:
+                  (P.Session_ref.create
+                     ~server_id:(P.Id.Server.of_string "srv_not_this_host" |> protocol_ok)
+                     ~session_id:first)
+                ~generation:restored.session.generation
+                ~session_revision:restored.session.revision
+                ~lifecycle_revision:(L.Expected.lifecycle_revision (expected restored))
+              |> protocol_ok
+            in
+            let foreign =
+              retained
+                ~expected:foreign_expected
+                ~policy:Archive
+                ~key_text:"foreign-retained-archive"
+            in
+            checked_status "invalid_request" (raw (Session_retained_delete foreign));
+            let ordinary_request =
+              retained
+                ~expected:(expected ordinary_before)
+                ~policy:Archive
+                ~key_text:"cold-automatic-archive"
+            in
+            checked_status
+              "conflict"
+              (invoke client ~initialized_as:original_init ordinary_request);
+            let archive =
+              retained
+                ~expected:(expected restored)
+                ~policy:Archive
+                ~key_text:"retained-archive"
+            in
+            let archived =
+              invoke client ~initialized_as:original_init archive |> protocol_ok
+            in
+            assert (L.Result.Status.equal (L.Result.status archived) Archived);
+            assert (L.Result.Disposition.equal (L.Result.disposition archived) Applied);
+            assert (Option.is_none (Registry.find registry first));
+            let archived_after = inspect client first in
+            let pending_archive =
+              retained
+                ~expected:(expected archived_after)
+                ~policy:Archive
+                ~key_text:"retained-archive-with-completion-fault"
+            in
+            Lifecycle_faults.arm fault Rejection_completion;
+            checked_status
+              "persistence_error"
+              (invoke client ~initialized_as:original_init pending_archive);
+            assert (Lifecycle_faults.was_triggered fault);
+            let archive_intent = C.Connection.pending_commands client |> List.hd_exn in
+            (match C.Connection.reconcile client archive_intent |> protocol_ok with
+             | Pending _ -> ()
+             | _ -> failwith "interrupted archive generic receipt was not pending");
+            C.Admin.restore_session
+              client
+              (lifecycle_request ~key_text:"restore-after-archive" archived_after)
+            |> protocol_ok
+            |> ignore;
+            let restored_again = inspect client first in
+            C.Admin.resume_session
+              client
+              (lifecycle_request ~key_text:"resume-after-archive" restored_again)
+            |> protocol_ok
+            |> ignore;
+            let attachment =
+              C.Connection.attach_session
+                client
+                { session_id = first
+                ; requested_mode = Read_only
+                ; subscribe = false
+                ; after_sequence = None
+                ; reclaim_token = None
+                ; history_budget = None
+                ; idempotency_key = key "load-retained-archive-target"
+                }
+              |> protocol_ok
+            in
+            let loaded = inspect client first in
+            let loaded_entry = Registry.find registry first |> Option.value_exn in
+            let loaded_request =
+              retained
+                ~expected:(expected loaded)
+                ~policy:Remove
+                ~key_text:"loaded-remove"
+            in
+            checked_status
+              "conflict"
+              (invoke client ~initialized_as:original_init loaded_request);
+            let replay =
+              invoke client ~initialized_as:original_init archive |> protocol_ok
+            in
+            compare_result archived replay;
+            let module Actor = Agent_session.Session_actor in
+            let actor = loaded_entry.actor in
+            let fence =
+              Actor.begin_lifecycle
+                actor
+                ~attachment_id:None
+                ~expected_generation:loaded.session.generation
+                ~expected_revision:loaded.session.revision
+              |> protocol_ok
+            in
+            let proven =
+              Exn.protect
+                ~finally:(fun () -> Actor.abort_lifecycle actor fence |> protocol_ok)
+                ~f:(fun () ->
+                  invoke recovery ~initialized_as:recovery_init pending_archive
+                  |> protocol_ok)
+            in
+            assert (
+              L.Result.Disposition.equal (L.Result.disposition proven) Already_current);
+            (match C.Connection.reconcile client archive_intent |> protocol_ok with
+             | Committed (Session_mutation { session_id; _ }) ->
+               assert (P.Id.Session.equal first session_id)
+             | _ -> failwith "loaded readback did not resolve the exact archive proof");
+            assert (
+              Option.exists (Registry.find registry first) ~f:(phys_equal loaded_entry));
+            assert (P.Id.Session.equal attachment.attachment.session_id first);
+            assert (L.Expected.equal (expected loaded) (expected (inspect client first)));
+            let remove =
+              retained
+                ~expected:(expected (inspect client second))
+                ~policy:Remove
+                ~key_text:"retained-remove"
+            in
+            requested_remove := true;
+            checked_status
+              "interrupted"
+              (invoke client ~initialized_as:original_init remove);
+            checked_status "session_not_found" (C.Admin.get_session recovery second);
+            let pending = C.Connection.pending_commands client in
+            assert (List.length pending = 1);
+            C.Connection.adopt_pending recovery pending |> protocol_ok;
+            checked_status
+              "permission_denied"
+              (C.Connection.reconcile unauthorized (List.hd_exn pending));
+            let changed_policy =
+              retained
+                ~expected:remove.expected
+                ~policy:Archive
+                ~key_text:"retained-remove"
+            in
+            checked_status
+              "idempotency_conflict"
+              (invoke recovery ~initialized_as:recovery_init changed_policy);
+            let receipt =
+              C.Connection.reconcile recovery (List.hd_exn pending) |> protocol_ok
+            in
+            (match receipt with
+             | Committed (Deleted_session id) -> assert (P.Id.Session.equal id second)
+             | _ -> failwith "lost reply did not reconcile original retained removal");
+            assert (List.is_empty (C.Connection.pending_commands recovery));
+            let removed = Option.value_exn !lost in
+            assert (L.Result.Status.equal (L.Result.status removed) Removed);
+            compare_result
+              removed
+              (invoke recovery ~initialized_as:recovery_init remove |> protocol_ok);
+            assert (
+              P.Session_ref.equal
+                (L.Result.expected removed |> L.Expected.reference)
+                (D.reference remove));
+            let unchanged = inspect recovery ordinary in
+            assert (L.Expected.equal (expected ordinary_before) (expected unchanged));
+            assert (Int.equal 1 (Registry.stats registry).loaded);
+            List.iter [ client; recovery; unauthorized ] ~f:C.Connection.close;
+            Agent_server.Daemon.shutdown daemon |> protocol_ok;
+            remove, removed)
+        in
+        Eio.Switch.run (fun sw ->
+          let daemon = start_daemon sw env ~root ~configuration calls in
+          let client, _ =
+            connect
+              daemon
+              ~principal:original_principal
+              ~guard:(fun () -> true)
+              ~receive:(fun _ result -> result)
+          in
+          let initialized_as = initialize client [ D.feature ] in
+          compare_result
+            removed_result
+            (invoke client ~initialized_as remove_request |> protocol_ok);
+          checked_status "session_not_found" (C.Admin.get_session client second);
+          assert (
+            Int.equal 0 (Registry.stats (Agent_server.Daemon.registry daemon)).loaded);
+          assert (Int.equal 0 !calls);
+          C.Connection.close client;
+          Agent_server.Daemon.shutdown daemon |> protocol_ok)));
+  print_endline
+    "guarded cold archive and permanent removal retained original authorized receipts";
+  [%expect
+    {| guarded cold archive and permanent removal retained original authorized receipts |}]
 ;;
 
 let create_owned_child env root daemon parent =
@@ -2024,6 +2413,83 @@ let%expect_test
                    , !providers )
                    : bool * bool * bool * bool * bool * bool * bool * int)]))));
   [%expect {| (true true true true true true true 0) |}]
+;;
+
+let%expect_test "explicit detach survives a lifecycle reservation with one receipt" =
+  let module Registry = Agent_server.Session_registry in
+  Eio_main.run (fun raw_env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let fault = Lifecycle_faults.create () in
+    let env = Lifecycle_faults.wrap_env fault raw_env in
+    with_lifecycle_root raw_env (fun ~root ~content:_ ~configuration ->
+      Eio.Switch.run (fun sw ->
+        let daemon = start_daemon sw env ~root ~configuration (ref 0) in
+        let principal = principal () in
+        let inspector = connection daemon principal in
+        initialize inspector;
+        let session, _ = create_session inspector in
+        let attempts = ref [] in
+        let owner =
+          connection_with_request_observer daemon principal ~observe_request:(function
+            | P.Command.Session_detach _ as command -> attempts := command :: !attempts
+            | _ -> ())
+        in
+        let client =
+          C.Reconnect.attach
+            ~sw
+            ~clock:(Eio.Stdenv.clock env)
+            ~connection:owner
+            ~reconnect:None
+            ~session_id:session.id
+            ~mode:Read_only
+            ()
+          |> protocol_ok
+        in
+        let attachment = C.Reconnect.attachment client |> Option.value_exn in
+        let registry = Agent_server.Daemon.registry daemon in
+        let entry = Registry.find registry session.id |> Option.value_exn in
+        let observe () =
+          let state = Agent_session.Session_actor.state entry.actor |> protocol_ok in
+          ( state.counters.revision
+          , List.exists state.attachments ~f:(fun active ->
+              P.Id.Attachment.equal active.id attachment.id) )
+        in
+        let before, active = observe () in
+        assert active;
+        let command =
+          Registry.with_lifecycle registry session.id (fun _ ->
+            (match C.Reconnect.detach client with
+             | Error { P.Error.code = Conflict; retryable = true; _ } -> ()
+             | _ -> failwith "expected retryable detach conflict");
+            let command = List.hd_exn !attempts in
+            [%test_eq: string] "missing" (receipt_state inspector command);
+            [%test_eq: int64 * bool] (before, true) (observe ());
+            Ok command)
+          |> protocol_ok
+        in
+        (match C.Reconnect.status client, C.Reconnect.attachment client with
+         | Connected, Some active ->
+           assert (P.Id.Attachment.equal attachment.id active.id)
+         | _ -> failwith "reservation retired the client attachment");
+        (match C.Connection.request_without_history inspector command with
+         | Error { P.Error.code = Permission_denied; _ } -> ()
+         | _ -> failwith "foreign connection acquired the attachment");
+        [%test_eq: string] "missing" (receipt_state inspector command);
+        Lifecycle_faults.arm_cancel fault Pending_claim ~cancel:(fun () ->
+          match Registry.with_lifecycle registry session.id (fun _ -> Ok ()) with
+          | Error { P.Error.code = Conflict; retryable = true; _ } -> ()
+          | _ -> failwith "lifecycle acquired the actor during detach admission");
+        (match C.Connection.request_without_history owner command |> protocol_ok with
+         | Session_detach result -> [%test_eq: int64] (Int64.succ before) result.revision
+         | _ -> failwith "detach returned unexpected result");
+        assert (Lifecycle_faults.was_triggered fault);
+        C.Reconnect.detach client |> protocol_ok;
+        [%test_eq: int] 3 (List.length !attempts);
+        [%test_eq: string] "committed" (receipt_state inspector command);
+        [%test_eq: int64 * bool] (Int64.succ before, false) (observe ());
+        C.Connection.close inspector;
+        Agent_server.Daemon.shutdown daemon |> protocol_ok)));
+  [%expect {| |}]
 ;;
 
 let%expect_test

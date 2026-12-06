@@ -6,6 +6,7 @@ module R = Chatml_host_runtime
 
 type handlers =
   { stage : P.Run_action.t -> (int, string) result
+  ; stage_operator_input : P.Goal_text.Reason.t -> (int, string) result
   ; stage_goal_finish : P.Goal_achievement.Intent.t -> (int, string) result
   ; rollback : int -> unit
   }
@@ -21,6 +22,11 @@ let dynamic_handlers current =
         match current () with
         | None -> Error "run callback scope is not installed"
         | Some transaction -> transaction.handlers.stage action)
+  ; stage_operator_input =
+      (fun reason ->
+        match current () with
+        | None -> Error "operator input requires an owning Run callback scope"
+        | Some transaction -> transaction.handlers.stage_operator_input reason)
   ; stage_goal_finish =
       (fun intent ->
         match current () with
@@ -36,7 +42,7 @@ let dynamic_handlers current =
 
 let receipt (operation : L.eff) =
   match operation.op with
-  | "Run.continue" | "Run.wait" | "Run.finish" | "Goal.finish" ->
+  | "Run.continue" | "Run.wait" | "Run.wait_for_input" | "Run.finish" | "Goal.finish" ->
     let expected_arity = if String.equal operation.op "Run.continue" then 1 else 2 in
     if List.length operation.args <> expected_arity
     then Error "invalid recorded run action arity"
@@ -99,9 +105,16 @@ let install ?control ~handlers (config : R.runtime_config) =
         | _ -> Error "Run.continue: expected no arguments")
     ; operation "Run.wait" ~stage:handlers.stage (function
         | [ value ] ->
-          Result.map (decode P.Run_wake.of_json value) ~f:(fun wake ->
-            P.Run_action.Wait wake)
+          let%bind wake = decode P.Run_wake.of_json value in
+          (match P.Run_wake.operator_input wake with
+           | None -> Ok (P.Run_action.Wait wake)
+           | Some _ -> Error "Run.wait accepts only automatic wake occurrences")
         | _ -> Error "Run.wait: expected an exact authorized wake")
+    ; operation "Run.wait_for_input" ~stage:handlers.stage_operator_input (function
+        | [ L.VString reason ] ->
+          Result.map_error (P.Goal_text.Reason.of_string reason) ~f:(fun error ->
+            error.P.Error.message)
+        | _ -> Error "Run.wait_for_input: expected a nonblank text reason")
     ; operation "Run.finish" ~stage:handlers.stage (function
         | [ value ] ->
           let%bind action = decode P.Run_action.of_json value in

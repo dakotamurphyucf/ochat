@@ -167,6 +167,7 @@ type body =
   | Full of P.t
   | Visible of Visible.t
   | Redacted of Redaction.t
+  | Oversized of { encoded_bytes : int }
 [@@deriving sexp_of]
 
 type t =
@@ -185,6 +186,11 @@ let body_to_json = function
     `Object
       ([ "type", `String "redacted" ]
        @ optional "header" disclosed_header Transcript.Header.to_json)
+  | Oversized { encoded_bytes } ->
+    `Object
+      [ "type", `String "oversized"
+      ; "encoded_bytes", `Number (Int.to_string encoded_bytes)
+      ]
 ;;
 
 let to_json t =
@@ -196,7 +202,21 @@ let to_json t =
     ]
 ;;
 
-let create id ~content_revision ~provenance body =
+(* An admitted history body can grow by its public wrapper or by rendering the
+   visible whitelist. Measure and validate that projection before applying the
+   smaller subscriber budget, without allocating its encoded string. *)
+let projected_limits =
+  Document_schema.Limits.create
+    ~max_bytes:Int.max_value
+    ~max_depth:256
+    ~max_fields:Int.max_value
+    ~max_nodes:Int.max_value
+  |> Result.map_error ~f:(fun error ->
+    Sexp.to_string_hum (Document_schema.Error.sexp_of_t error))
+  |> Result.ok_or_failwith
+;;
+
+let create ?budget id ~content_revision ~provenance body =
   let open Result.Let_syntax in
   let%bind () =
     match body with
@@ -205,7 +225,9 @@ let create id ~content_revision ~provenance body =
       Result.map
         (checked (Transcript.Header.of_json (Transcript.Header.to_json header)))
         ~f:(fun _ -> ())
-    | Visible _ | Redacted { disclosed_header = None } -> Ok ()
+    | Oversized { encoded_bytes } when encoded_bytes <= 0 ->
+      Error (Protocol_error.invalid_request "invalid oversized history encoding size")
+    | Visible _ | Redacted { disclosed_header = None } | Oversized _ -> Ok ()
   in
   let%bind () =
     match provenance with
@@ -214,24 +236,77 @@ let create id ~content_revision ~provenance body =
       Ok ()
   in
   let t = { id; content_revision; provenance; body } in
-  let%map () = Projection_codec.validate (to_json t) in
-  t
+  let json = to_json t in
+  match budget with
+  | None ->
+    let%map () = Projection_codec.validate json in
+    t
+  | Some (budget : History_budget.t) ->
+    let%bind encoded_bytes =
+      Document_schema.Json.validate_and_measure ~limits:projected_limits json
+      |> Result.map_error ~f:(fun _ ->
+        Protocol_error.invalid_request "invalid history item projection")
+    in
+    let encoded_bytes = encoded_bytes + 1 in
+    if encoded_bytes <= budget.max_bytes
+    then (
+      let%map () = Projection_codec.validate json in
+      t)
+    else (
+      let t = { t with body = Oversized { encoded_bytes } } in
+      let%bind compact_bytes =
+        Document_schema.Json.validate_and_measure
+          ~limits:Projection_codec.limits
+          (to_json t)
+        |> Result.map_error ~f:(fun _ ->
+          Protocol_error.invalid_request "invalid history item identity projection")
+      in
+      if compact_bytes < budget.max_bytes
+      then Ok t
+      else
+        Error
+          (Protocol_error.create
+             Resource_limit
+             ~retryable:false
+             ~message:"history item identity cannot fit the subscribed byte budget"
+             ()))
 ;;
 
-let full ?(content_revision = History.Content_revision.zero) entry ~provenance =
+let full ?budget ?(content_revision = History.Content_revision.zero) entry ~provenance =
   create
+    ?budget
     (History_entry.id entry)
     ~content_revision
     ~provenance
     (Full (History_entry.payload entry))
 ;;
 
-let visible ?(content_revision = History.Content_revision.zero) id ~provenance view =
-  create id ~content_revision ~provenance (Visible view)
+let visible
+      ?budget
+      ?(content_revision = History.Content_revision.zero)
+      id
+      ~provenance
+      view
+  =
+  create ?budget id ~content_revision ~provenance (Visible view)
 ;;
 
-let redacted ?(content_revision = History.Content_revision.zero) id ~provenance redaction =
-  create id ~content_revision ~provenance (Redacted redaction)
+let redacted
+      ?budget
+      ?(content_revision = History.Content_revision.zero)
+      id
+      ~provenance
+      redaction
+  =
+  create ?budget id ~content_revision ~provenance (Redacted redaction)
+;;
+
+let oversized t ~encoded_bytes =
+  create
+    t.id
+    ~content_revision:t.content_revision
+    ~provenance:t.provenance
+    (Oversized { encoded_bytes })
 ;;
 
 let header t =
@@ -239,12 +314,13 @@ let header t =
   | Full payload -> Some (Transcript.Header.of_semantic (P.semantic payload))
   | Visible view -> Some (Visible.header view)
   | Redacted redaction -> redaction.disclosed_header
+  | Oversized _ -> None
 ;;
 
 let full_payload t =
   match t.body with
   | Full p -> Some p
-  | Visible _ | Redacted _ -> None
+  | Visible _ | Redacted _ | Oversized _ -> None
 ;;
 
 let equal a b =
@@ -256,7 +332,8 @@ let equal a b =
   | Full a, Full b -> Jsonaf.exactly_equal (P.to_json a) (P.to_json b)
   | Visible a, Visible b -> Visible.equal a b
   | Redacted a, Redacted b -> Redaction.equal a b
-  | (Full _ | Visible _ | Redacted _), _ -> false
+  | Oversized a, Oversized b -> Int.equal a.encoded_bytes b.encoded_bytes
+  | (Full _ | Visible _ | Redacted _ | Oversized _), _ -> false
 ;;
 
 let validate_unique_ids entries =
@@ -291,6 +368,11 @@ let of_json json =
         J.optional_as body "header" (fun json -> checked (Transcript.Header.of_json json))
       in
       Redacted (Redaction.create ~disclosed_header)
+    | "oversized" ->
+      let%map encoded_bytes =
+        J.required_as body "encoded_bytes" (J.bounded_int ~min:1 ~max:Int.max_value)
+      in
+      Oversized { encoded_bytes }
     | _ -> Error (Protocol_error.invalid_request "unknown public history body")
   in
   create id ~content_revision ~provenance body

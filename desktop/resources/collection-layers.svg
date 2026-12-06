@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
+  <defs>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+      <circle cx="4.5" cy="4.5" r="1" fill="white" opacity=".34"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop offset=".21" stop-color="black"/>
+      <stop offset=".76" stop-color="white"/>
+    </linearGradient>
+    <mask id="dot-fade">
+      <rect x="43" y="23" width="240" height="110" fill="url(#fade)"/>
+    </mask>
+  </defs>
+  <g transform="rotate(-24 163 83)">
+    <rect x="62" y="49" width="240" height="110" rx="21" fill="none" stroke="white" opacity=".21"/>
+    <rect x="43" y="23" width="240" height="110" rx="21" fill="url(#dots)" mask="url(#dot-fade)"/>
+    <rect x="43" y="23" width="240" height="110" rx="21" fill="none" stroke="white" opacity=".42"/>
+  </g>
+</svg>

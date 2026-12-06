@@ -69,6 +69,15 @@ val grant_public_scopes : t -> Agent_protocol.Scope.t list -> unit
     credential has full scopes under its distinct principal identity. *)
 val grant_public_all_scopes : t -> unit
 
+(** Install the fixture's public token under a specific principal and optional
+    deadline before starting a daemon. The fixture still owns the actual token. *)
+val configure_public_credential
+  :  t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> scopes:Agent_protocol.Scope.t list
+  -> expires_at:Agent_protocol.Timestamp.t option
+  -> unit
+
 (** [prompt_path t] is the fixture ChatMD root. *)
 val prompt_path : t -> string
 

@@ -304,6 +304,21 @@ val begin_upload
     checkpoints before and after yielding Store work. Late revocation may
     leave an exact idempotent begin, never a success reply. *)
 
+(** Revalidate the current actor, upload grant and configured parent policy for
+    immutable Begin receipt disclosure. This creates no live parent scope. *)
+val check_begin_receipt_current
+  :  t
+  -> actor:Operator_authorization.t
+  -> parent:Agent_protocol.Authoring.Context.Expected.t option
+  -> (unit, Error.t) result
+
+val read_begin
+  :  t
+  -> actor:Operator_authorization.t
+  -> request:Bundle.Begin.request
+  -> checkpoint:(unit -> unit)
+  -> (Bundle.Begin.response, Error.t) result
+
 val chunk
   :  t
   -> actor:Operator_authorization.t

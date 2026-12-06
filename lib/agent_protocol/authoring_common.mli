@@ -23,6 +23,9 @@ module Features : sig
       are selected separately only after their handlers are installed. *)
   val core : string
 
+  (** Separately negotiated corroboration of a currently admitted host root. *)
+  val root_recovery : string
+
   (** Separately negotiated immutable upload access. An upload-only principal
       need not select [core] or open a source context. *)
   val bundle : string
@@ -30,6 +33,14 @@ module Features : sig
   (** Selected separately from source access, and advertised only when the
       corresponding analyze/query or lexical/assistance handlers are installed. *)
   val semantic : string
+
+  val binding_navigation : string
+  val authored_type_at : string
+  val configured_exports : string
+
+  (** Optional checked member repairs on Analyze responses. Also requires
+      the ordinary semantic feature; selection alone grants no source access. *)
+  val diagnostic_repairs : string
 
   (** Lexical scanning and early assistance may be installed independently.
       Neither feature implies a selected Build or semantic analysis. *)
@@ -52,6 +63,7 @@ module Method : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery
     | Host_list
     | Host_read
     | Context_open
@@ -63,6 +75,7 @@ module Method : sig
     | Document_replace
     | Document_close
     | Bundle_begin
+    | Bundle_read_begin
     | Bundle_chunk
     | Bundle_commit
     | Bundle_status

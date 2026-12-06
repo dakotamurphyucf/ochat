@@ -16,6 +16,7 @@ type t =
   { principal : Agent_protocol.Principal.t
   ; origin : int
   ; durable_local : (Durable_local_host.t * Agent_protocol.Id.Server.t) option
+  ; recovery_credential : Chatml_source.Digest.t option
   ; is_current : unit -> bool
   }
 
@@ -37,7 +38,12 @@ let rec fresh_origin () =
 let origin t = t.origin
 
 let guarded ~principal ~is_current =
-  { principal; origin = fresh_origin (); durable_local = None; is_current }
+  { principal
+  ; origin = fresh_origin ()
+  ; durable_local = None
+  ; recovery_credential = None
+  ; is_current
+  }
 ;;
 
 let durable_local ~host ~server_id ~principal ~is_current =
@@ -63,6 +69,41 @@ let restrict ?(original_first = false) t ~is_current:allowed =
 
 let trusted_local principal = guarded ~principal ~is_current:(fun () -> true)
 let nonexpiring_static principal = guarded ~principal ~is_current:(fun () -> true)
+let recovery_credential t = if is_current t then t.recovery_credential else None
+
+let with_recovery_credential t evidence =
+  let fingerprint =
+    `Array [ `String "ochat.authoring.recovery-credential.v1"; evidence ]
+    |> Jsonaf.to_string
+    |> Chatml_source.Digest.of_contents ~checkpoint:Fn.ignore
+  in
+  { t with recovery_credential = Some fingerprint }
+;;
+
+let static_bearer ~principal ~token_digest ~expires_at =
+  let evidence =
+    `Array
+      [ `String "static_bearer"
+      ; `String (Base64.encode_exn token_digest)
+      ; Agent_protocol.Principal.to_json principal
+      ; Option.value_map expires_at ~default:`Null ~f:Agent_protocol.Timestamp.to_json
+      ]
+  in
+  with_recovery_credential (nonexpiring_static principal) evidence
+;;
+
+let unix_peer ~principal ~uid ~gid =
+  let evidence =
+    `Array
+      [ `String "unix_peer"
+      ; Agent_protocol.Id.Principal.to_json principal.Agent_protocol.Principal.id
+      ; Agent_protocol.Scope.set_to_json principal.scopes
+      ; `Number (Int.to_string uid)
+      ; `Number (Int.to_string gid)
+      ]
+  in
+  with_recovery_credential (trusted_local principal) evidence
+;;
 
 let bounded ~principal ~now ~expires_at =
   let is_current () = Agent_protocol.Timestamp.compare (now ()) expires_at < 0 in

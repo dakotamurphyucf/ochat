@@ -270,7 +270,10 @@ let controlled_monotonic_clock real_clock =
   let module Epoch = struct
     type t =
       | Paused of Mtime.t
-      | Running of { logical : Mtime.t; real : Mtime.t }
+      | Running of
+          { logical : Mtime.t
+          ; real : Mtime.t
+          }
 
     let at t now =
       match t with
@@ -515,6 +518,7 @@ let config
         ; session_helpers = []
         ; authoring_packages = []
         ; authoring_budget = None
+        ; configuration_choices = None
         ; developer = None
         ; project_sources = None
         ; authoring_project_access = None
@@ -617,7 +621,7 @@ let principal_with_scopes id scopes =
 let principal_with_id id = principal_with_scopes id scopes
 let principal () = principal_with_id "pri_restart_test"
 
-let connection daemon principal =
+let connection_with_request_observer ~observe_request daemon principal =
   let notifications = Eio.Stream.create 256 in
   let context =
     Agent_server.Connection_context.create
@@ -630,12 +634,17 @@ let connection daemon principal =
   in
   Agent_client.In_memory.create
     ~request:(fun command ->
+      observe_request command;
       Agent_server.Dispatcher.dispatch_command
         (Agent_server.Daemon.dispatcher daemon)
         ~context
         command)
     ~notifications
     ~close:(fun () -> Agent_server.Daemon.close_connection daemon context)
+;;
+
+let connection daemon principal =
+  connection_with_request_observer ~observe_request:ignore daemon principal
 ;;
 
 let with_stage_timeout ~clock ~seconds ~stage f =

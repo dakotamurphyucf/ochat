@@ -286,8 +286,12 @@ feature; each sibling request checks its own negotiated feature. A borrowed
 `Current` token expires when its callback returns. After yielding work, the
 private owner repeats actor, source and selection checks, then compares the
 context generation, both analysis cache heads and the retained document-capture
-head in one nonyielding publication gate. Replacing an equal-byte capture does
-not restore an earlier result's authority.
+head in one nonyielding publication gate. A read-only configured-export query
+instead rechecks its exact retained provisional row under the same actor,
+source and selection checks. Analysis in another context can advance its own
+cache rows while that read is in progress. A new prefix in the queried context
+retires the old row. Replacing an equal-byte capture does not restore an earlier
+result's authority.
 
 Only an explicit analyzed/rebuilt host document can admit a genuine
 [parser/import capture](../../lib/agent_server/authoring_source_host.mli). The
@@ -622,7 +626,7 @@ validated immutable bundle ID, receipt, graph/contract/environment identity,
 source manifest and documented retention expiry. It does not expose the staged
 files as a writable project resolver.
 
-Use `authoring.bundle.begin/chunk/commit/status` over the common typed protocol.
+Use the common typed protocol for Begin, Chunk, Commit and Status.
 Staging is bound to the authenticated principal, host incarnation, intended
 origin and per-principal/global storage quotas. A client may attach a current
 authoring context for provenance, but an upload-only client does not need a host
@@ -636,8 +640,17 @@ idempotency key; repeated accepted chunks with identical bytes are no-ops,
 while conflicting bytes fail. An incomplete or cancelled upload publishes
 nothing. After a lost HTTP/stdio commit reply, the client queries status
 instead of blindly repeating publication.
-If the begin reply is lost, it repeats the exact begin key, manifest and optional
-parent context to recover the upload ID; status only reconciles a known ID.
+If the Begin reply is lost before the client learns the upload ID, use
+`authoring.bundle.read_begin` with the original key, manifest and optional parent.
+The runtime checks the current upload-write grant and parent policy for the same
+authenticated principal. It returns the original receipt while that stage is
+retained and eligible, without creating a stage. A different manifest or parent
+under the same key is an idempotency conflict. Read Begin can recover the ID
+after the original connection closes. This does not reestablish a live parent
+context for another Begin or Commit. Use Status once the upload ID is known.
+If Commit requires an expired parent and there is no durable publication,
+review the current source and publication authority again before starting a new
+upload.
 The portable bundle client requires the separately selected
 `authoring.bundle.v1` feature, which does not require `authoring.core.v1`.
 The bundle service handler borrows the same physical connection lifecycle and

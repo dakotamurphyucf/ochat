@@ -11,6 +11,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t
@@ -29,6 +30,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])
@@ -36,10 +38,16 @@ type t =
   | Recovery_history of (Recovery_history_request.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of
+      (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -48,6 +56,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t
@@ -67,6 +76,8 @@ type t =
   | Session_cancel_operation of Session.Cancel_operation_request.t
   | Session_runs of Run_query.Request.t
   | Session_run of Run_query.Lookup_request.t
+  | Session_run_fresh_query of (Fresh_run.Query.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Start_request.t[@sexp.opaque])
   | Session_run_start of Run_start.t
   | Session_send_message of Session.Send_message_request.t
   | Session_pending_inputs of Pending_query.Request.t
@@ -82,6 +93,7 @@ type t =
   | Session_rebuild of Session.Rebuild_request.t
   | Session_upgrade_prompt of Session.Upgrade_prompt_request.t
   | Session_delete of Session.Delete_request.t
+  | Session_retained_delete of Session_lifecycle.Retained_delete.t
   | Session_restore of Session_lifecycle.Request.t
   | Session_resume of Session_lifecycle.Request.t
   | Permission_list of Permission.List_request.t
@@ -99,6 +111,9 @@ type t =
   | Ingress_submit of Ingress.Submit_request.t
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
+
+(** The individual attach and page frames on the bounded subscribed path. *)
+val requests_bounded_history : t -> bool
 
 (** [method_name t] returns the stable protocol method. *)
 val method_name : t -> string

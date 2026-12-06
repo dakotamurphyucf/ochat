@@ -1,0 +1,131 @@
+(library
+ (name ochat_desktop_drafts)
+ (wrapped false)
+ (modules desktop_drafts desktop_pending_review desktop_history_review)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  gpuio
+  gpuio.protocol
+  agent_client
+  agent_protocol
+  ochat_desktop_draft_checkpoint
+  ochat_desktop_conversation
+  ochat_desktop_session
+  ochat_desktop_session_pool)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name ochat_desktop_session_pool)
+ (wrapped false)
+ (modules desktop_session_pool borrowed_creation_receipts)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core agent_protocol)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name ochat_desktop_local_host)
+ (wrapped false)
+ (modules local_host)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  eio
+  eio.unix
+  gpuio.eio
+  agent_client
+  agent_protocol
+  agent_server
+  inference_composition
+  ochat_desktop_session)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name ochat_desktop_library_pages)
+ (wrapped false)
+ (modules library_pages)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core agent_protocol)
+ (inline_tests)
+ (preprocess (pps ppx_jane ppx_expect)))
+
+(library
+ (name ochat_desktop_app)
+ (wrapped false)
+ (modules (:standard \ desktop_drafts desktop_pending_review desktop_history_review desktop_session_pool borrowed_creation_receipts local_host library_pages ochat_desktop))
+ (private_modules
+  library_aggregate_source
+  library_aggregate_search
+  desktop_session_setup_view
+  desktop_workspace_switch
+  desktop_workspace_switch_view)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (foreign_stubs (language c) (names provider_browser_stubs library_display_preferences_stubs))
+ (libraries
+  core
+  core_kernel.caml_unix
+  cstruct
+  eio
+  eio.unix
+  gpuio
+  gpuio.eio
+  gpuio.protocol
+  bonsai
+  base64
+  digestif
+  mtime
+  uri
+  ochat.agent_session
+  ochat.chatmd
+  ochat.chatmd_source_input
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.history_chatmd
+  ochat.private_storage
+  ochat.recurrence_rules
+  ochat.source
+  agent_client
+  agent_protocol
+  ochat.inference
+  ochat_desktop_session
+  ochat_desktop_hosts
+  ochat_desktop_draft_checkpoint
+  ochat_desktop_conversation
+  ochat_desktop_drafts
+  ochat_desktop_session_pool
+  ochat_desktop_local_host
+  ochat_desktop_library_pages
+  ochat_desktop_ui
+  studio_workspace_native
+  studio_workspace_files
+  studio_workspace_sources
+  studio_source_kind
+  studio_saved_project
+  studio_remote_working_copy
+  studio_portable_project
+  studio_publication
+  studio_analysis_backend
+  studio_source_highlighting
+  studio_testing_native
+  studio_testing
+  studio_repl
+  studio_repl_native
+  studio_trace
+  studio_trace_native)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+
+(executable
+ (name ochat_desktop)
+ (modules ochat_desktop)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries core eio gpuio gpuio.eio bonsai mirage-crypto-rng.unix ochat_desktop_app ochat_desktop_local_host ochat_desktop_ui)
+ (preprocess
+  (pps ppx_jane)))

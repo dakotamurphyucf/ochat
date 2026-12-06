@@ -16,6 +16,7 @@ let optional fields name decode =
 module Features = struct
   let repl = "developer.repl"
   let events = "developer.repl.events"
+  let close_observed_epoch = "developer.repl.close_observed_epoch"
 end
 
 let supported_method_names =
@@ -33,6 +34,7 @@ let supported_method_names =
   ; "developer.repl.task.cancel_and_wait"
   ; "developer.repl.reset_and_wait"
   ; "developer.repl.close_and_wait"
+  ; "developer.repl.close_observed_epoch_and_wait"
   ; "developer.repl.watch"
   ; "developer.repl.unwatch"
   ]

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 456 156" preserveAspectRatio="xMaxYMid meet" focusable="false">
+  <defs>
+    <pattern id="signal-grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".75" fill="#9382b7" opacity=".34"/>
+    </pattern>
+    <linearGradient id="signal-panel" x2=".9" y2="1">
+      <stop stop-color="#312942"/>
+      <stop offset="1" stop-color="#211d30"/>
+    </linearGradient>
+    <radialGradient id="signal-halo">
+      <stop stop-color="#d69370" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#b07269" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="signal-fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".32" stop-color="white"/>
+      <stop offset=".92" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity=".16"/>
+    </linearGradient>
+    <mask id="signal-edges"><rect width="456" height="156" fill="url(#signal-fade)"/></mask>
+  </defs>
+  <g mask="url(#signal-edges)">
+    <rect width="456" height="156" fill="url(#signal-grid)"/>
+    <ellipse cx="251" cy="80" rx="110" ry="76" fill="url(#signal-halo)"/>
+    <g fill="none" stroke="#625873" stroke-width=".8">
+      <path d="M59 115h129l34 19h109l28-14h84"/>
+      <path d="M111 34h62l32-16h83l23 12h99"/>
+      <path d="M30 90h38l32-18h30m202 14h37l26-16h60"/>
+      <circle cx="188" cy="115" r="2" fill="#625873"/>
+      <circle cx="311" cy="30" r="2" fill="#625873"/>
+    </g>
+    <g stroke="#9e89bf" stroke-width="1.1" stroke-linejoin="round">
+      <path d="M95 86l49-25 58 29-49 25z" fill="#9180b3" fill-opacity=".08" stroke-opacity=".46"/>
+      <path d="M95 75l49-25 58 29-49 25z" fill="url(#signal-panel)"/>
+      <path d="M95 75v11l58 29v-11m0 11 49-25V79" fill="none" stroke-opacity=".45"/>
+      <g transform="matrix(.88 .44 -.80 .41 144 52)" fill="none" stroke-linecap="round">
+        <rect x="15" y="14" width="44" height="26" rx="3"/>
+        <path d="M15 21h44m-36 6 5 4-5 4m11 0h14" stroke="#bfb0dc"/>
+      </g>
+    </g>
+    <g stroke="#816f9d" stroke-width="1.1" stroke-linejoin="round">
+      <path d="M313 87l50-25 57 29-49 24z" fill="#9180b3" fill-opacity=".05" stroke-opacity=".55"/>
+      <path d="M313 76l50-25 57 29-49 24z" fill="url(#signal-panel)"/>
+      <path d="M313 76v11l58 28v-11m0 11 49-24V80" fill="none" stroke-opacity=".52"/>
+      <g transform="matrix(.88 .44 -.80 .41 363 54)" fill="none" stroke="#b4a5ca" stroke-linecap="round">
+        <path d="M21 11h24l7 7v26H21z"/>
+        <path d="M45 11v7h7m-24 5h15m-15 7h16m-16 6h11"/>
+      </g>
+    </g>
+    <g fill="none" stroke-width="1.2" stroke-linecap="round">
+      <path d="M191 75h31m-7-4 7 4-7 4" stroke="#c4a2bc"/>
+      <path d="M283 75h39" stroke="#ad8bb0" stroke-dasharray="3 5"/>
+    </g>
+    <g stroke="#dfaa89" stroke-linejoin="round">
+      <path d="M205 74l45-23 45 23-45 23z" fill="#ba7c69" fill-opacity=".14" stroke-opacity=".4"/>
+      <path d="M213 68l37-19 37 19-37 19z" fill="#392b38" stroke-width="1.1"/>
+      <path d="M213 68v6l37 19 37-19v-6m-37 19v6" fill="none" stroke-opacity=".52"/>
+      <path d="M239 43c5 0 8-2 11-5 3 3 6 5 11 5v10c0 7-5 12-11 15-6-3-11-8-11-15z" fill="#3b2c38" stroke="#f1be96" stroke-width="1.5"/>
+      <path d="M250 46v9m0 5v.2" stroke="#f8cdaa" stroke-width="1.7" stroke-linecap="round"/>
+    </g>
+    <g fill="#b9a7d7" opacity=".72"><circle cx="107" cy="29" r="1.7"/><circle cx="393" cy="122" r="1.7"/><circle cx="205" cy="19" r="1.7"/></g>
+  </g>
+</svg>

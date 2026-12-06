@@ -616,6 +616,9 @@ capability negotiation.
 
 ## Continue from the REPL to an editor workflow
 
+For the graphical workflow on a provisioned Mac, see [Agent Studio on
+Desktop](desktop-studio.md) for checked source navigation, Testing and the REPL.
+
 For ordinary experiments, the temporary standalone session is enough. Use a
 configured Project when interactive source needs your admitted modules, and an
 existing host when its operator owns the source and execution permissions.

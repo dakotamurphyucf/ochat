@@ -162,6 +162,10 @@ val capture
   -> settings:Openai.Responses_driver.Setting.t list
   -> (Inference.Request.Target.t, Error.t) Result.t
 
+(** Nonyielding comparison with the currently installed logical profile.
+    This establishes identity only; it grants no readiness or authority. *)
+val matches_target : t -> Inference.Request.Target.t -> bool
+
 (** Missing/null historical binding is unavailable, never inferred. Captured revision
     and settings survive current-default edits. Compatibility is checked explicitly;
     preparation revalidates current capabilities and captures the current auth

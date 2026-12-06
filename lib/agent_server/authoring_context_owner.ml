@@ -551,7 +551,12 @@ module Retained_selection = struct
   ;;
 end
 
-let with_current
+type head_check =
+  | All_borrowed_heads
+  | Configured_read of P.Authoring.Analysis.Prefix.provisional
+
+let with_current_using
+      head_check
       ?(feature = Selected_feature.Core_authoring)
       ?(final_check = fun () -> Ok ())
       ?(publish = fun value -> Ok value)
@@ -590,25 +595,35 @@ let with_current
                    && P.Authoring.Context.Expected.equal
                         expected
                         (P.Authoring.Context.Expected.of_view actual.view) ->
-              (match !borrowed_heads with
-               | Some
-                   ( project_head
-                   , document_head
-                   , capture_head
-                   , index_head
-                   , prefix_head
-                   , template_head )
-                 when phys_equal project_head t.project_cache
-                      && phys_equal document_head t.document_cache
-                      && Retained_document_capture.same_head
-                           capture_head
-                           t.document_capture
-                      && phys_equal index_head t.analysis_index
-                      && Authoring_provisional_index.same_head
-                           prefix_head
-                           t.provisional_index
-                      && phys_equal template_head t.checked_templates -> publish value
-               | Some _ | None -> Error Error.Stale_context)
+              let same_heads =
+                match head_check, !borrowed_heads with
+                | ( All_borrowed_heads
+                  , Some
+                      ( project_head
+                      , document_head
+                      , capture_head
+                      , index_head
+                      , prefix_head
+                      , template_head ) ) ->
+                  phys_equal project_head t.project_cache
+                  && phys_equal document_head t.document_cache
+                  && Retained_document_capture.same_head capture_head t.document_capture
+                  && phys_equal index_head t.analysis_index
+                  && Authoring_provisional_index.same_head prefix_head t.provisional_index
+                  && phys_equal template_head t.checked_templates
+                | Configured_read provisional, Some (_, _, _, _, before, _) ->
+                  let current index =
+                    Authoring_provisional_index.current
+                      index
+                      ~identity:context.identity
+                      provisional
+                  in
+                  (match current before, current t.provisional_index with
+                   | Some before, Some after -> phys_equal before after
+                   | _ -> false)
+                | _, None -> false
+              in
+              if same_heads then publish value else Error Error.Stale_context
             | Some _ | None -> Error Error.Stale_context)
          | None -> Error Error.Stale_negotiation))
     (fun entry ~checkpoint ->
@@ -684,6 +699,53 @@ let with_current
                | Some _ | None -> Error Error.Stale_context)
            in
            value))
+;;
+
+let with_current
+      ?feature
+      ?final_check
+      ?publish
+      t
+      ~actor
+      ~connection
+      ~expected
+      ~checkpoint
+      ~f
+  =
+  with_current_using
+    All_borrowed_heads
+    ?feature
+    ?final_check
+    ?publish
+    t
+    ~actor
+    ~connection
+    ~expected
+    ~checkpoint
+    ~f
+;;
+
+let with_current_configured_query
+      t
+      ~actor
+      ~connection
+      ~provisional
+      ~final_check
+      ~checkpoint
+      ~f
+  =
+  let module A = P.Authoring.Analysis in
+  let expected = A.Capture.context (A.Prefix.capture provisional) in
+  with_current_using
+    (Configured_read provisional)
+    ~feature:Configured_exports
+    ~final_check
+    t
+    ~actor
+    ~connection
+    ~expected
+    ~checkpoint
+    ~f
 ;;
 
 let parent_scope_error = function

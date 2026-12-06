@@ -222,8 +222,14 @@ let inspect handle recurrence_id =
 ```
 
 Negotiate `sessions.recurrences` for inspection and `sessions.recurrence_control`
-for definition changes. Read the returned controller generation, catalog
-revision, and the definition's control revision before editing. A stopped
+for definition changes. Clients that distinguish a denied request from a withheld
+acknowledgement also request `sessions.recurrence_acknowledgement`. On the
+negotiated connection, a denied response with `data.reason` equal to
+`recurrence_acknowledgement_unavailable` means the host could not disclose or
+verify the receipt after processing. Retain the original intent regardless of
+the error code or `retryable` value. A current writer can explicitly check the
+exact original key after reauthorization. Read the returned controller
+generation, catalog revision, and the definition's control revision before editing. A stopped
 controller can have a retained schedule with no active planner. The status
 and history views identify target details the current operator may see.
 

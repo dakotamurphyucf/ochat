@@ -5,6 +5,9 @@
 
     The host supplies execution budgets, lifecycle checks, final-target admission
     and post-wait revalidation, disclosure, and the scoped native policy service.
+    Outer authorization and fresh lifecycle and permission checks precede the
+    local execution budget. Inherited deadlines apply throughout admission, and
+    the local budget includes nested calls and their waits.
     [moderate_tool] supplies owned pre-tool outcomes for nested native calls;
     their runtime requests are retained in the dispatch result even when execution
     fails. End-session outcomes prevent the native effect. [observer] binds durable
@@ -22,7 +25,7 @@ val declared_execution_limits
 
 val create
   :  ?observer:Agent_protocol.Invocation.observer
-  -> env:Eio_unix.Stdenv.base
+  -> env:< mono_clock : _ Eio.Time.Mono.t ; .. >
   -> definition:Chat_response.Extension_compiler.definition
   -> input:Operation_worker.Input.t
   -> capabilities:Operation_worker.Capabilities.t

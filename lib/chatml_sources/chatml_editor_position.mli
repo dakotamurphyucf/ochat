@@ -89,6 +89,10 @@ val line_count : t -> int
     caller share one index-entry budget across multiple captured revisions. *)
 val index_entry_count : t -> int
 
+(** Check one UTF-8 byte boundary without building a line index. Malformed
+    bytes are individually addressable. Scalar and CRLF interiors are not. *)
+val validate_byte_offset : Chatml_source.t -> byte_offset:int -> (unit, Error.t) Result.t
+
 (** Lines start at zero. Columns exclude CR, LF and CRLF terminators. Empty
     source has one empty line; a final terminator creates a final empty line,
     whose column zero is EOF. CR and LF independently end a line except that

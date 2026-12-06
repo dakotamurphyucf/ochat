@@ -1,0 +1,123 @@
+(executable
+ (name local_policy_acceptance)
+ (modules local_policy_acceptance studio_analysis_probe studio_analysis_native_probe)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core
+  eio
+  eio_main
+  mirage-crypto-rng.unix
+  gpuio
+  gpuio.eio
+  bonsai
+  agent_client
+  agent_protocol
+  agent_server
+  ochat_desktop_local_host
+  ochat_desktop_session
+  ochat_desktop_draft_checkpoint
+  studio_workspace_files
+  studio_testing
+  studio_saved_project
+  studio_analysis_backend
+  ochat_desktop_app
+  ochat.chatml_source
+  ochat.source
+  studio_test_fixture)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+
+(executable
+ (name provider_access_acceptance)
+ (modules provider_access_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio.unix gpuio gpuio.eio bonsai base64 mirage-crypto-rng.unix uri
+  agent_server_test_support ochat_desktop_app ochat_desktop_local_host
+  ochat_desktop_session ochat_desktop_ui
+  ochat.agent_protocol ochat.agent_client ochat.agent_server ochat.agent_transport_http
+  ochat.operator_authorization ochat.provider_runtime_host ochat.provider_runtime
+  ochat.provider_operator ochat.provider_oauth ochat.provider_oauth_registry
+  ochat.credential_registry_model ochat.provider_secret_store ochat.private_storage
+  ochat.inference_host ochat.inference_runtime ochat.openai)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name recovery_workspace_acceptance)
+ (modules recovery_workspace_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio_main mirage-crypto-rng.unix
+  agent_server_test_support ochat_desktop_app ochat_desktop_hosts ochat_desktop_session
+  agent_client agent_protocol agent_server)
+ (preprocess
+  (pps ppx_jane)))
+
+(executable
+ (name studio_save_acceptance)
+ (modules studio_save_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries core eio gpuio gpuio.eio bonsai ochat.source ochat_desktop_app studio_workspace_native)
+ (preprocess (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name recovery_note_disclosure_acceptance)
+ (modules recovery_note_disclosure_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core mtime agent_protocol ochat_desktop_app)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-recovery-notes)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:recovery_note_disclosure_acceptance.exe})))
+
+(test
+ (name schedule_review_acceptance)
+ (modules schedule_review_acceptance)
+ (build_if (= %{env:OCHAT_DESKTOP=false} true))
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core agent_protocol mirage-crypto-rng.unix ochat_desktop_app)
+ (preprocess
+  (pps ppx_jane)))
+
+(executable
+ (name library_read_peers_acceptance)
+ (modules library_read_peers_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio_main gpuio gpuio.eio gpuio.protocol mirage-crypto-rng.unix
+  ochat_desktop_ui agent_server_test_support agent_client agent_protocol agent_server
+  ochat.agent_store ochat.agent_transport_socket ochat.operator_authorization
+  ochat_desktop_app ochat_desktop_hosts ochat_desktop_local_host ochat_desktop_session_pool)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-library-read-peers)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:library_read_peers_acceptance.exe})))
+
+(executable
+ (name conversation_draft_checkpoint_acceptance)
+ (modules conversation_draft_checkpoint_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core core_unix eio eio_main eio.unix gpuio gpuio.protocol mirage-crypto-rng.unix
+  agent_protocol ochat_desktop_app ochat_desktop_drafts ochat_desktop_draft_checkpoint
+  ochat_desktop_hosts ochat_desktop_session_pool)
+ (preprocess (pps ppx_jane)))
+
+(rule
+ (alias desktop-conversation-draft-checkpoint)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:conversation_draft_checkpoint_acceptance.exe})))

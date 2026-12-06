@@ -4,6 +4,7 @@ module A = Agent_session
 
 type t =
   { principal : P.Principal.t
+  ; operator_input_checkpoint : bool
   ; server_id : P.Id.Server.t
   ; read : P.Id.Session.t -> (A.Session_state.t, P.Error.t) result
   ; pagination : Pagination.t
@@ -29,11 +30,20 @@ let can_view principal ~run_owner =
       || P.Principal.has_scope principal Administer_configuration)
 ;;
 
-let create principal ~server_id ~read ~pagination =
-  if has_scope principal then Ok { principal; server_id; read; pagination } else denied ()
+let create ?(operator_input_checkpoint = false) principal ~server_id ~read ~pagination =
+  if has_scope principal
+  then Ok { principal; operator_input_checkpoint; server_id; read; pagination }
+  else denied ()
 ;;
 
-let visible t (run : P.Run.t) = can_view t.principal ~run_owner:run.principal_id
+let visible t (run : P.Run.t) =
+  can_view t.principal ~run_owner:run.principal_id
+  &&
+  match run.lifecycle with
+  | Waiting wake ->
+    t.operator_input_checkpoint || Option.is_none (P.Run_wake.operator_input wake)
+  | Admitted | Active | Terminal _ -> true
+;;
 
 let read t reference =
   let open Result.Let_syntax in
@@ -104,7 +114,69 @@ let result_references state index (run : P.Run.t) =
      |> List.rev)
 ;;
 
-let view t reference state index (run : P.Run.t) =
+module Current_permission = struct
+  type t =
+    { offer : P.Permission.t
+    ; invocation_origin : P.Inference_origin.t option
+    }
+
+  let find (state : A.Session_state.t) =
+    match state.lifecycle.observed with
+    | Waiting_for_permission id ->
+      Option.map
+        (List.find state.permissions ~f:(fun offer ->
+           P.Id.Permission.equal offer.id id
+           && P.Id.Session.equal offer.session_id state.identity.session_id
+           && Int.equal offer.generation state.identity.generation
+           && P.Permission.equal_state offer.state Pending))
+        ~f:(fun offer ->
+          let invocation_origin =
+            match offer.owner with
+            | Operation _ -> None
+            | Invocation id ->
+              (* Model tools are attributed at actor admission, even when only
+                 their parent operation appears in the Run's owned work. *)
+              List.find_map state.invocations ~f:(fun invocation ->
+                if
+                  P.Id.Invocation.equal id invocation.context.id
+                  && P.Id.Session.equal offer.session_id invocation.context.session_id
+                  && Int.equal offer.generation invocation.context.generation
+                then (
+                  match invocation.status with
+                  | Admitted | Dispatching -> invocation.inference_origin
+                  | Resolved _ | Published _ -> None)
+                else None)
+          in
+          { offer; invocation_origin })
+    | _ -> None
+  ;;
+
+  let for_run t (run : P.Run.t) =
+    let directly_owned =
+      let key : P.Run_work.Key.t =
+        match t.offer.owner with
+        | Operation id -> Operation id
+        | Invocation id -> Retained (Invocation id)
+      in
+      List.exists run.owned_work ~f:(fun work ->
+        Int.equal work.generation t.offer.generation && P.Run_work.Key.equal work.key key)
+    in
+    let owned =
+      directly_owned
+      || Option.exists t.invocation_origin ~f:(function
+        | Unbound -> false
+        | Run id -> P.Id.Run.equal id run.id)
+    in
+    match run.lifecycle with
+    | Terminal _ -> None
+    | Admitted | Active | Waiting _ ->
+      Option.some_if
+        (Int.equal run.source.generation t.offer.generation && owned)
+        t.offer.id
+  ;;
+end
+
+let view t reference state index current_permission (run : P.Run.t) =
   let open Result.Let_syntax in
   let%bind () =
     if
@@ -130,23 +202,32 @@ let view t reference state index (run : P.Run.t) =
       else Ok previous)
   in
   let%bind result_references = result_references state index run in
-  P.Run_query.View.create
-    ~run
-    ~result_references
-    ~pending_action
-    ~admission_receipt:(receipt Admission)
-    ~terminal_receipt:(receipt Terminal)
-    ~session_revision:state.counters.revision
-    ~event_sequence:state.counters.event_sequence
+  let%bind view =
+    P.Run_query.View.create
+      ~run
+      ~result_references
+      ~pending_action
+      ~admission_receipt:(receipt Admission)
+      ~terminal_receipt:(receipt Terminal)
+      ~session_revision:state.counters.revision
+      ~event_sequence:state.counters.event_sequence
+  in
+  match
+    Option.bind current_permission ~f:(fun current ->
+      Current_permission.for_run current run)
+  with
+  | None -> Ok view
+  | Some permission -> P.Run_query.View.with_current_permission view permission
 ;;
 
 let list t (request : P.Run_query.Request.t) =
   let open Result.Let_syntax in
   let%bind state = read t request.session in
   let index = index state in
+  let current_permission = Current_permission.find state in
   let%bind values =
     List.filter (A.Run_state.runs index) ~f:(visible t)
-    |> List.map ~f:(view t request.session state index)
+    |> List.map ~f:(view t request.session state index current_permission)
     |> Result.all
   in
   Pagination.runs t.pagination t.principal request values
@@ -160,7 +241,10 @@ let lookup t (request : P.Run_query.Lookup_request.t) =
   | None -> Ok (P.Run_query.Outcome.unavailable request.run_id)
   | Some run ->
     if visible t run
-    then
-      Result.map (view t request.session state index run) ~f:P.Run_query.Outcome.available
+    then (
+      let current_permission = Current_permission.find state in
+      Result.map
+        (view t request.session state index current_permission run)
+        ~f:P.Run_query.Outcome.available)
     else Ok (P.Run_query.Outcome.unavailable request.run_id)
 ;;

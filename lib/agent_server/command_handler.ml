@@ -52,6 +52,7 @@ type t =
   ; start_queue : Agent_session.Start_queue.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; provider_operator : Provider_operator_port.t option
+  ; configuration_choices : Configuration_choices.t option
   ; dependency_administration : Dependency_administration.t option
   ; dependency_receipts : Dependency_update_receipt.t
   ; seed_factory : Session_factory.t option
@@ -125,6 +126,7 @@ let create
       ~prepare_session_start
       ~workspace_retained
       ~provider_operator
+      ~configuration_choices
       ~dependency_administration
       ~prepare_administration
   =
@@ -152,29 +154,58 @@ let create
           |> Time_ns.of_span_since_epoch
           |> Agent_protocol.Timestamp.of_time_ns))
   in
-  let authoring_features =
-    [ Agent_protocol.Authoring.Features.core
-    ; Agent_protocol.Authoring.Features.bundle
-    ; Agent_protocol.Authoring.Features.semantic
-    ; Agent_protocol.Authoring.Features.lexical
-    ; Agent_protocol.Authoring.Features.assistance
+  let module Authoring_features = Agent_protocol.Authoring.Features in
+  let semantic_extensions =
+    [ Authoring_features.binding_navigation
+    ; Authoring_features.authored_type_at
+    ; Authoring_features.diagnostic_repairs
+    ; Authoring_features.configured_exports
     ]
+  in
+  let authoring_features =
+    [ Authoring_features.core
+    ; Authoring_features.root_recovery
+    ; Authoring_features.bundle
+    ; Authoring_features.semantic
+    ; Authoring_features.lexical
+    ; Authoring_features.assistance
+    ]
+    @ semantic_extensions
   in
   let installed_authoring =
     Option.value_map authoring ~default:[] ~f:Authoring_installation.available_features
   in
   let operator_features =
-    [ Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
+    [ ( Agent_protocol.Provider_operator.observed_feature
+      , Option.exists provider_operator ~f:Provider_operator_port.supports_observed )
+    ; Agent_protocol.History_budget.feature, true
+    ; Agent_protocol.Session_configuration_options.feature, Option.is_some seed_factory
+    ; Agent_protocol.Session.Upgrade_prompt_request.current_catalog_feature, true
+    ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
+    ; Agent_protocol.Session_lifecycle.Retained_delete.feature, true
+    ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
     ; Agent_protocol.Recovery_history_request.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.feature, Option.is_some seed_factory
+    ; ( Agent_protocol.Recovery_rollover_control.checkpoint_feature
+      , Option.is_some seed_factory )
+    ; Agent_protocol.Recovery_context_facts.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_followup.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_read.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_shared_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_share_control.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_delivery_control.feature, Option.is_some seed_factory
+    ; Agent_protocol.Run_wake.Operator_input.feature, true
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
     ; Agent_protocol.Goal_control.Features.control, Option.is_some goal_operator
+    ; Agent_protocol.Goal_operator_input.feature, Option.is_some goal_operator
+    ; ( Agent_protocol.Fresh_run.feature
+      , Option.exists seed_factory ~f:Session_factory.supports_fresh_authored_runs )
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
     ; ( Agent_protocol.Recurrence_control.Features.control
+      , Option.is_some recurrence_operator )
+    ; ( Agent_protocol.Recurrence_control.Features.acknowledgement
       , Option.is_some recurrence_operator )
     ]
   in
@@ -198,16 +229,54 @@ let create
             feature
             ~equal:String.equal)
       in
+      let selected feature = List.mem requested feature ~equal:String.equal in
       let requested =
-        if List.mem requested Agent_protocol.Authoring.Features.core ~equal:String.equal
+        if not (selected Authoring_features.core)
+        then List.filter requested ~f:(String.equal Authoring_features.bundle)
+        else if selected Authoring_features.semantic
         then requested
         else
           List.filter requested ~f:(fun feature ->
-            String.equal feature Agent_protocol.Authoring.Features.bundle)
+            not (List.mem semantic_extensions feature ~equal:String.equal))
+      in
+      let bounded_history =
+        List.mem
+          request.features
+          Agent_protocol.History_budget.feature
+          ~equal:String.equal
+        && Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
+           >= 2_048
       in
       let operator_features =
         List.filter installed_operator_features ~f:(fun feature ->
-          List.mem request.features feature ~equal:String.equal)
+          List.mem request.features feature ~equal:String.equal
+          && ((not
+                 (String.equal
+                    feature
+                    Agent_protocol.Recurrence_control.Features.acknowledgement))
+              || List.mem
+                   request.features
+                   Agent_protocol.Recurrence_control.Features.control
+                   ~equal:String.equal)
+          && (bounded_history
+              || not
+                   (String.equal feature Agent_protocol.History_budget.feature
+                    || String.equal
+                         feature
+                         Agent_protocol.Session_lifecycle.Observed_attach.feature)))
+      in
+      let limits =
+        if
+          List.mem
+            operator_features
+            Agent_protocol.History_budget.feature
+            ~equal:String.equal
+        then
+          { response.limits with
+            max_event_bytes =
+              Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
+          }
+        else response.limits
       in
       Agent_protocol.Initialize.Response.create
         ~protocol_name:response.protocol_name
@@ -218,7 +287,7 @@ let create
           (base_features response.enabled_features @ requested @ operator_features)
         ~extensions:response.extensions
         ~principal:response.principal
-        ~limits:response.limits
+        ~limits
         ~event_retention:response.event_retention
         ~timing:response.timing
         ~server_time:response.server_time)
@@ -238,6 +307,7 @@ let create
   ; start_queue
   ; idempotency_store
   ; provider_operator
+  ; configuration_choices
   ; idempotency_mutex
   ; dependency_administration
   ; dependency_receipts
@@ -508,7 +578,8 @@ let idempotency = function
   | Provider_login_cancel _
   | Provider_logout _
   | Provider_select _
-  | Provider_configure_environment _ -> None
+  | Provider_configure_environment _
+  | Provider_observed _ -> None
   | Agent_protocol.Command.Ingress_submit _ -> None
   (* Instruction receipts live in the sole selection transaction. Re-enter its
      current operator/source checks on every retry; do not cache this response. *)
@@ -520,20 +591,32 @@ let idempotency = function
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
   | Recurrence_query _
   | Recurrence_control _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Authoring _ -> None
   | Agent_protocol.Command.Session_seed request ->
     protected None (Agent_protocol.Session_seed.Request.idempotency_key request)
   | Agent_protocol.Command.Session_create request ->
     standard None request.Agent_protocol.Session.Create_request.idempotency_key
   | Session_attach request -> standard (Some request.session_id) request.idempotency_key
+  | Session_attach_observed request ->
+    let reference = Agent_protocol.Session_lifecycle.Observed_attach.reference request in
+    standard
+      (Some (Agent_protocol.Session_ref.session_id reference))
+      request.idempotency_key
   | Session_detach request -> standard (Some request.session_id) request.idempotency_key
   | Session_renew_owner request ->
     standard (Some request.session_id) request.idempotency_key
@@ -570,6 +653,11 @@ let idempotency = function
   | Session_upgrade_prompt request ->
     protected (Some request.session_id) request.idempotency_key
   | Session_delete request -> protected (Some request.session_id) request.idempotency_key
+  | Session_retained_delete request ->
+    let reference = Agent_protocol.Session_lifecycle.Retained_delete.reference request in
+    protected
+      (Some (Agent_protocol.Session_ref.session_id reference))
+      request.idempotency_key
   | Session_restore request | Session_resume request ->
     let expected = Agent_protocol.Session_lifecycle.Request.expected request in
     protected
@@ -615,6 +703,7 @@ let idempotency = function
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _
@@ -706,7 +795,7 @@ let store_outcome t key digest result =
   |> Result.bind ~f:(fun _ -> result)
 ;;
 
-let with_idempotency_owner t context command identity ~prepare ~complete =
+let with_idempotency_owner t context command identity ~admit ~complete =
   (* A locally cancelled post-commit source suffix is an expected command
      outcome. Release the shared receipt mutex before preserving that exception,
      keeping its actual acknowledgement and later mutation admission usable. *)
@@ -722,21 +811,21 @@ let with_idempotency_owner t context command identity ~prepare ~complete =
     | Conflict _ ->
       Error (error Idempotency_conflict "idempotency key was used for another request")
     | Missing ->
-      let%bind execute = prepare () in
-      let%bind _ = pending_record t key digest identity.retention in
-      let%bind command_audit =
-        Agent_store.Idempotency_store.Command_audit.
-          { key
-          ; request_digest = digest
-          ; protected_record =
-              (match identity.retention with
-               | Standard -> false
-               | Protected -> true)
-          }
-        |> Agent_store.Idempotency_store.Command_audit.encode
-        |> Result.map_error ~f:persistence_error
-      in
-      complete ~key ~digest (execute (Some command_audit))
+      admit (fun execute ->
+        let%bind _ = pending_record t key digest identity.retention in
+        let%bind command_audit =
+          Agent_store.Idempotency_store.Command_audit.
+            { key
+            ; request_digest = digest
+            ; protected_record =
+                (match identity.retention with
+                 | Standard -> false
+                 | Protected -> true)
+            }
+          |> Agent_store.Idempotency_store.Command_audit.encode
+          |> Result.map_error ~f:persistence_error
+        in
+        complete ~key ~digest (execute (Some command_audit)))
   in
   match
     Eio.Mutex.use_rw ~protect:true t.idempotency_mutex (fun () ->
@@ -749,13 +838,13 @@ let with_idempotency_owner t context command identity ~prepare ~complete =
   | Error (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
 ;;
 
-let handle_idempotent t context command identity ~prepare =
+let handle_idempotent t context command identity ~admit =
   with_idempotency_owner
     t
     context
     command
     identity
-    ~prepare
+    ~admit
     ~complete:(fun ~key ~digest result -> store_outcome t key digest result)
 ;;
 
@@ -960,95 +1049,245 @@ let handle_blob_read t context (request : Agent_protocol.Blob.Read_request.t) =
            }))
 ;;
 
-let rec forward_subscriber context ~attachment subscriber =
-  let fail () =
-    Agent_session.Subscriber.close subscriber;
-    let error =
-      error Snapshot_required "session event stream requires a fresh snapshot"
+let bounded_history_cap context =
+  Result.of_option
+    (Connection_context.bounded_history_cap context)
+    ~error:(error Incompatible_protocol "bounded session history was not negotiated")
+;;
+
+let require_observed_attach context =
+  let module P = Agent_protocol in
+  if
+    Option.exists
+      (Connection_context.authoring_negotiation context)
+      ~f:(fun negotiation ->
+        Connection_context.Authoring_negotiation.selected
+          negotiation
+          P.Session_lifecycle.Observed_attach.feature)
+  then bounded_history_cap context |> Result.map ~f:ignore
+  else
+    Error (error Incompatible_protocol "observed lifecycle attachment was not negotiated")
+;;
+
+let retained_authorization t ~actor context request =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let reference = P.Session_lifecycle.Retained_delete.reference request in
+  if
+    not
+      (P.Id.Server.equal
+         (P.Session_ref.server_id reference)
+         (Agent_store.Session_store.server_id t.session_store))
+  then Error (error Invalid_request "retained lifecycle target belongs to another host")
+  else (
+    let%bind negotiation =
+      Connection_context.authoring_negotiation context
+      |> Option.filter ~f:(fun negotiation ->
+        Connection_context.Authoring_negotiation.selected
+          negotiation
+          P.Session_lifecycle.Retained_delete.feature)
+      |> Result.of_option
+           ~error:(error Incompatible_protocol "retained lifecycle was not negotiated")
     in
-    Connection_context.publish_notification
+    let check () =
+      if not (Operator_authorization.is_current actor)
+      then
+        Error
+          (error Permission_denied "retained lifecycle authority expired or was revoked")
+      else if not (Connection_context.current_authoring_negotiation context negotiation)
+      then Error (error Interrupted "retained lifecycle initialization changed")
+      else Ok ()
+    in
+    let%map () = check () in
+    check)
+;;
+
+let stream_failure context attachment subscriber =
+  Agent_session.Subscriber.close subscriber;
+  let error = error Snapshot_required "session event stream requires a fresh snapshot" in
+  Connection_context.publish_notification
+    context
+    (Agent_protocol.Stream_error.create
+       ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
+       ~attachment_id:attachment.id
+       error
+     |> Agent_protocol.Stream_error.to_notification)
+;;
+
+let rec forward_subscriber context ~attachment ~bounded ~after_sequence subscriber =
+  let principal = Connection_context.principal context in
+  let owns () =
+    Connection_context.owns_attachment
       context
-      (Agent_protocol.Stream_error.create
-         ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
-         ~attachment_id:attachment.id
-         error
-       |> Agent_protocol.Stream_error.to_notification)
+      ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
+      ~attachment_id:attachment.id
+  in
+  let publish ~bounded envelope =
+    if not (owns ())
+    then false
+    else (
+      match bounded with
+      | None ->
+        Connection_context.publish_notification context envelope;
+        true
+      | Some _ ->
+        (match bounded_history_cap context with
+         | Error _ -> false
+         | Ok cap ->
+           if not (Subscribed_history_response.fits_envelope ~frame:cap envelope)
+           then false
+           else (
+             Connection_context.publish_notification context envelope;
+             true)))
   in
   match Agent_session.Subscriber.take subscriber with
   | None -> ()
-  | Some (Error _) -> fail ()
+  | Some _ when not (owns ()) -> Agent_session.Subscriber.close subscriber
+  | Some (Error _) -> stream_failure context attachment subscriber
+  | Some (Ok (Durable event))
+    when Option.exists after_sequence ~f:(fun sequence ->
+           Int64.(event.sequence <= sequence)) ->
+    forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
   | Some (Ok (Durable event)) ->
-    (match Principal_projection.durable (Connection_context.principal context) event with
-     | Error _ -> fail ()
-     | Ok event ->
-       Connection_context.publish_notification
-         context
-         (Agent_protocol.Public.Durable.to_notification event);
-       forward_subscriber context ~attachment subscriber)
+    let projected =
+      match bounded with
+      | None ->
+        Result.map (Principal_projection.durable principal event) ~f:(fun event ->
+          event, None)
+      | Some (budget, deferred) ->
+        Result.map
+          (Principal_projection.bounded_durable principal budget ~deferred event)
+          ~f:(fun (event, deferred) -> event, Some (budget, deferred))
+    in
+    (match projected with
+     | Error _ -> stream_failure context attachment subscriber
+     | Ok (event, bounded) ->
+       if publish ~bounded (Agent_protocol.Public.Durable.to_notification event)
+       then forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
+       else stream_failure context attachment subscriber)
   | Some (Ok (Recoverable event)) ->
-    Option.iter
-      (Principal_projection.recoverable (Connection_context.principal context) event)
-      ~f:(fun event ->
-        Connection_context.publish_notification
-          context
-          (Agent_protocol.Event.Recoverable.to_notification event));
-    forward_subscriber context ~attachment subscriber
+    Option.iter (Principal_projection.recoverable principal event) ~f:(fun event ->
+      (* Recoverable events can be omitted. Durability and the next committed
+         projection are independent of these lossy updates. *)
+      ignore
+        (publish ~bounded (Agent_protocol.Event.Recoverable.to_notification event) : bool));
+    forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
+;;
+
+let with_attachment_reservation context ~subscribe ~history_budget f =
+  let subscription =
+    match subscribe, history_budget with
+    | false, _ -> Connection_context.Unsubscribed
+    | true, None -> Legacy_subscription
+    | true, Some _ -> Bounded_subscription
+  in
+  let%bind.Result reservation =
+    Connection_context.reserve_attachment context ~subscription
+  in
+  Exn.protect
+    ~f:(fun () -> f reservation)
+    ~finally:(fun () ->
+      Connection_context.release_attachment_reservation context reservation)
 ;;
 
 let attach_entry
+      ?(prepare_snapshot = Result.return)
       t
       context
       entry
+      ~reservation
       ~command_audit
       ~mode
       ~subscribe
       ~after_sequence
       ~reclaim_token
+      ~history_budget
   =
   let open Result.Let_syntax in
-  let%bind () = Connection_context.reserve_attachment context in
+  let%bind bounded =
+    match history_budget with
+    | None -> Ok None
+    | Some requested ->
+      if not subscribe
+      then
+        Error (error Invalid_request "bounded history requires a subscribed attachment")
+      else (
+        let%map frame = bounded_history_cap context in
+        Some (frame, requested))
+  in
   let principal_id = (Connection_context.principal context).id in
+  let admitted_replay = ref None in
   let attached =
-    actor_command
-      command_audit
-      ~plain:(fun () ->
-        Agent_session.Session_actor.attach_with_snapshot
-          entry.Session_registry.actor
-          ~principal_id:(Some principal_id)
-          ~reclaim_token
-          ~mode
-          ~subscribe)
-      ~audited:(fun command_audit ->
-        Agent_session.Session_actor.attach_with_snapshot_and_command_audit
-          entry.actor
-          ~command_audit
-          ~principal_id:(Some principal_id)
-          ~reclaim_token
-          ~mode
-          ~subscribe)
+    match bounded with
+    | Some (frame, requested) ->
+      Agent_session.Session_actor.attach_checked_with_snapshot
+        entry.Session_registry.actor
+        ?command_audit
+        ~principal_id:(Some principal_id)
+        ~reclaim_token
+        ~mode
+        ~admit:(fun attachment snapshot ~reclaim_token ->
+          let%bind snapshot = prepare_snapshot snapshot in
+          let%map admitted =
+            Subscribed_history_response.attach
+              (Connection_context.principal context)
+              ~frame
+              ~requested
+              attachment
+              snapshot
+              ~reclaim_token
+          in
+          admitted_replay := Some admitted)
+        ()
+    | None ->
+      actor_command
+        command_audit
+        ~plain:(fun () ->
+          Agent_session.Session_actor.attach_with_snapshot
+            entry.Session_registry.actor
+            ~principal_id:(Some principal_id)
+            ~reclaim_token
+            ~mode
+            ~subscribe)
+        ~audited:(fun command_audit ->
+          Agent_session.Session_actor.attach_with_snapshot_and_command_audit
+            entry.actor
+            ~command_audit
+            ~principal_id:(Some principal_id)
+            ~reclaim_token
+            ~mode
+            ~subscribe)
   in
   match attached with
-  | Error _ as failure ->
-    Connection_context.release_attachment_reservation context;
-    failure
+  | Error _ as failure -> failure
   | Ok (attachment, subscriber, snapshot, issued_reclaim_token) ->
-    Connection_context.register_reserved_attachment context attachment;
-    Option.iter subscriber ~f:(fun subscriber ->
-      Eio.Fiber.fork ~sw:t.sw (fun () ->
-        forward_subscriber context ~attachment subscriber));
-    let replay =
-      match after_sequence with
-      | None -> Agent_protocol.Method_result.Attach.Snapshot snapshot
-      | Some after_sequence ->
+    let replay, bounded =
+      match bounded, !admitted_replay, after_sequence with
+      | Some _, Some { replay; budget; deferred }, _ -> replay, Some (budget, deferred)
+      | Some _, None, _ | None, Some _, _ ->
+        invalid_arg "checked attachment did not produce its admitted snapshot"
+      | None, None, None -> Agent_protocol.Method_result.Attach.Snapshot snapshot, None
+      | None, None, Some after_sequence ->
         (match
            Agent_session.Durable_event_log.replay
              entry.durable_events
              ~after_sequence
              ~through_sequence:snapshot.latest_event_sequence
          with
-         | Available events -> Events events
-         | Snapshot_required -> Snapshot snapshot)
+         | Available events -> Events events, None
+         | Snapshot_required -> Snapshot snapshot, None)
     in
+    Connection_context.register_reserved_attachment
+      context
+      reservation
+      ?history_budget:(Option.map bounded ~f:fst)
+      attachment;
+    let after_sequence =
+      Option.map bounded ~f:(fun _ -> snapshot.latest_event_sequence)
+    in
+    Option.iter subscriber ~f:(fun subscriber ->
+      Eio.Fiber.fork ~sw:t.sw (fun () ->
+        forward_subscriber context ~attachment ~bounded ~after_sequence subscriber));
     Ok
       Agent_protocol.Method_result.Attach.
         { attachment
@@ -1078,41 +1317,55 @@ let handle_session_create t ~agent_actor context command_audit request =
     | None, false -> Ok ()
     | Some _, _ -> Ok ()
   in
-  let%bind entry =
-    match agent_actor, t.create_session_authenticated with
-    | Some actor, Some create -> create ~command_audit ~actor request
-    | None, _ ->
-      t.create_session
-        ~command_audit
-        ~principal:(Connection_context.principal context)
-        request
-    | Some _, None ->
-      Error (error Invalid_state "authenticated session initialization is unavailable")
+  let create reservation =
+    let%bind entry =
+      match agent_actor, t.create_session_authenticated with
+      | Some actor, Some create -> create ~command_audit ~actor request
+      | None, _ ->
+        t.create_session
+          ~command_audit
+          ~principal:(Connection_context.principal context)
+          request
+      | Some _, None ->
+        Error (error Invalid_state "authenticated session initialization is unavailable")
+    in
+    let%bind state = Agent_session.Session_actor.state entry.actor in
+    let%bind () =
+      Session_registry.add t.registry ~session_id:state.identity.session_id entry
+    in
+    let%bind attachment =
+      match request.requested_mode, reservation with
+      | None, None -> Ok None
+      | Some mode, Some reservation ->
+        Result.map
+          (attach_entry
+             t
+             context
+             entry
+             ~reservation
+             ~command_audit:None
+             ~mode
+             ~subscribe:request.subscribe
+             ~after_sequence:None
+             ~reclaim_token:None
+             ~history_budget:None)
+          ~f:Option.some
+      | None, Some _ | Some _, None ->
+        invalid_arg "session creation attachment reservation mismatch"
+    in
+    let%map state = Agent_session.Session_actor.state entry.actor in
+    let session = Agent_session.Session_state.summary state in
+    Agent_protocol.Method_result.Session_create
+      { session; mutation = mutation session; attachment }
   in
-  let%bind state = Agent_session.Session_actor.state entry.actor in
-  let%bind () =
-    Session_registry.add t.registry ~session_id:state.identity.session_id entry
-  in
-  let%bind attachment =
-    match request.requested_mode with
-    | None -> Ok None
-    | Some mode ->
-      Result.map
-        (attach_entry
-           t
-           context
-           entry
-           ~command_audit:None
-           ~mode
-           ~subscribe:request.subscribe
-           ~after_sequence:None
-           ~reclaim_token:None)
-        ~f:Option.some
-  in
-  let%map state = Agent_session.Session_actor.state entry.actor in
-  let session = Agent_session.Session_state.summary state in
-  Agent_protocol.Method_result.Session_create
-    { session; mutation = mutation session; attachment }
+  match request.requested_mode with
+  | None -> create None
+  | Some _ ->
+    with_attachment_reservation
+      context
+      ~subscribe:request.subscribe
+      ~history_budget:None
+      (fun reservation -> create (Some reservation))
 ;;
 
 let read_catalog t context (request : Agent_protocol.Session.List_request.t) =
@@ -1229,7 +1482,39 @@ let handle_session_work t context (request : Agent_protocol.Session_work.Query.t
   Agent_protocol.Method_result.Session_work page
 ;;
 
-let handle_session_get t context request =
+let subscribed_history_request (request : Agent_protocol.Session.Get_request.t) =
+  match request.history with
+  | Some { position = Subscribed page; _ } -> Some page
+  | Some { position = Tail _ | After _ | Before _ | Cursor _; _ } | None -> None
+;;
+
+let authorize_subscribed_history
+      context
+      session_id
+      (request : Agent_protocol.History.Window_request.subscribed)
+  =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let%bind _ = bounded_history_cap context in
+  let principal = Connection_context.principal context in
+  if not (P.Principal.has_scope principal View_session_transcript)
+  then Error (error Permission_denied "reading history requires transcript access")
+  else (
+    match
+      Connection_context.attachment_history_budget
+        context
+        ~session_id
+        ~attachment_id:request.attachment_id
+    with
+    | Some budget when P.History_budget.equal request.budget budget -> Ok ()
+    | Some _ | None ->
+      Error
+        (error
+           Permission_denied
+           "bounded history attachment or budget is not owned by this connection"))
+;;
+
+let handle_legacy_session_get t context request =
   let open Result.Let_syntax in
   let principal = Connection_context.principal context in
   let session_id = request.Agent_protocol.Session.Get_request.session_id in
@@ -1273,6 +1558,33 @@ let handle_session_get t context request =
   let snapshot = { snapshot with Agent_protocol.Snapshot.lifecycle = Some lifecycle } in
   let%map snapshot = Pagination.history t.pagination principal request snapshot in
   Agent_protocol.Method_result.Session_get snapshot
+;;
+
+let handle_session_get
+      t
+      ~on_release
+      context
+      (request : Agent_protocol.Session.Get_request.t)
+  =
+  match subscribed_history_request request with
+  | None -> handle_legacy_session_get t context request
+  | Some page ->
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let check () = authorize_subscribed_history context request.session_id page in
+    let%bind () = check () in
+    let%bind snapshot =
+      Session_registry.with_loaded_read t.registry request.session_id (fun entry ->
+        let%bind state, snapshot = Agent_session.Session_actor.observe entry.actor in
+        if
+          session_visible_to (Connection_context.principal context) snapshot.session
+          && List.exists state.attachments ~f:(fun attachment ->
+            P.Id.Attachment.equal attachment.id page.attachment_id)
+        then Ok snapshot
+        else Error (error Permission_denied "session or attachment is no longer current"))
+    in
+    on_release check;
+    Ok (P.Method_result.Session_get snapshot)
 ;;
 
 let read_visible_state t context session_id =
@@ -1322,7 +1634,10 @@ let with_attached_writer t context ~session_id ~attachment_id f =
 
 let recovery_window_operator t context actor =
   Recovery_window_operator.create
-    t.seed_factory ~context ~actor ~registry:t.registry
+    t.seed_factory
+    ~context
+    ~actor
+    ~registry:t.registry
     ~server_id:(Agent_store.Session_store.server_id t.session_store)
 ;;
 
@@ -1334,11 +1649,20 @@ let pending_service t context =
 ;;
 
 let run_read_service t ~actor context =
+  let module Negotiation = Connection_context.Authoring_negotiation in
   let open Result.Let_syntax in
+  let checkpoint_feature =
+    Option.filter (Connection_context.authoring_negotiation context) ~f:(fun lease ->
+      Negotiation.selected lease Agent_protocol.Run_wake.Operator_input.feature)
+  in
   let current () =
-    if Operator_authorization.is_current actor
-    then Ok ()
-    else Error (error Permission_denied "run inspection authority expired or was revoked")
+    if not (Operator_authorization.is_current actor)
+    then Error (error Permission_denied "run inspection authority expired or was revoked")
+    else if
+      Option.exists checkpoint_feature ~f:(fun lease ->
+        not (Connection_context.current_authoring_negotiation context lease))
+    then Error (error Incompatible_protocol "run inspection feature selection changed")
+    else Ok ()
   in
   let%bind () = current () in
   let read session_id =
@@ -1348,6 +1672,7 @@ let run_read_service t ~actor context =
     state
   in
   Run_read_service.create
+    ~operator_input_checkpoint:(Option.is_some checkpoint_feature)
     (Connection_context.principal context)
     ~server_id:(Agent_store.Session_store.server_id t.session_store)
     ~read
@@ -1540,45 +1865,120 @@ let handle_session_attach t context command_audit request =
     find_visible_entry t context request.Agent_protocol.Session.Attach_request.session_id
   in
   let%map attachment =
-    attach_entry
-      t
+    with_attachment_reservation
       context
-      entry
-      ~command_audit
-      ~mode:request.requested_mode
       ~subscribe:request.subscribe
-      ~after_sequence:request.after_sequence
-      ~reclaim_token:request.reclaim_token
+      ~history_budget:request.history_budget
+      (fun reservation ->
+         attach_entry
+           t
+           context
+           entry
+           ~reservation
+           ~command_audit
+           ~mode:request.requested_mode
+           ~subscribe:request.subscribe
+           ~after_sequence:request.after_sequence
+           ~reclaim_token:request.reclaim_token
+           ~history_budget:request.history_budget)
   in
   Agent_protocol.Method_result.Session_attach attachment
 ;;
 
-let handle_session_detach t context command_audit request =
+let observed_attach_guard t context request =
+  Observed_session_attach.create
+    ~store:t.session_store
+    ~principal:(Connection_context.principal context)
+    request
+;;
+
+let handle_session_attach_observed
+      t
+      context
+      command_audit
+      (request : Agent_protocol.Session_lifecycle.Observed_attach.t)
+  =
+  let module Guard = Observed_session_attach in
   let open Result.Let_syntax in
-  let%bind entry =
-    find_entry t request.Agent_protocol.Session.Detach_request.session_id
+  let%bind guard = observed_attach_guard t context request in
+  let history_budget = Some request.history_budget in
+  let%map attachment =
+    with_attachment_reservation
+      context
+      ~subscribe:true
+      ~history_budget
+      (fun reservation ->
+         let%bind () = require_observed_attach context in
+         Session_registry.with_observed_attach
+           t.registry
+           (Guard.session_id guard)
+           ~check_indexed:(Guard.check_indexed guard)
+           ~before_recovery:(Guard.before_recovery guard)
+           (fun entry ->
+              let%bind () = Guard.check_loaded guard entry in
+              attach_entry
+                ~prepare_snapshot:(Guard.prepare_snapshot guard)
+                t
+                context
+                entry
+                ~reservation
+                ~command_audit
+                ~mode:
+                  (Agent_protocol.Session_lifecycle.Observed_attach.Mode.attachment_mode
+                     request.mode)
+                ~subscribe:true
+                ~after_sequence:None
+                ~reclaim_token:None
+                ~history_budget))
   in
+  Agent_protocol.Method_result.Session_attach_observed attachment
+;;
+
+let authorize_observed_attach t context request =
+  let open Result.Let_syntax in
+  let%bind () = require_observed_attach context in
+  let%bind guard = observed_attach_guard t context request in
+  Observed_session_attach.authorize_visible guard
+;;
+
+let admit_session_detach
+      t
+      context
+      (request : Agent_protocol.Session.Detach_request.t)
+      claim
+  =
+  let open Result.Let_syntax in
   let%bind () =
     require_connection_attachment
       context
       ~session_id:request.session_id
       ~attachment_id:request.attachment_id
   in
-  let%bind () =
-    actor_command
-      command_audit
-      ~plain:(fun () ->
-        Agent_session.Session_actor.detach entry.actor request.attachment_id)
-      ~audited:(fun command_audit ->
-        Agent_session.Session_actor.detach_with_command_audit
-          entry.actor
-          ~command_audit
-          request.attachment_id)
-  in
-  Connection_context.remove_attachment context request.attachment_id;
-  let%map state = Agent_session.Session_actor.state entry.actor in
-  Agent_protocol.Method_result.Session_detach
-    (mutation (Agent_session.Session_state.summary state))
+  (* Keep the loaded owner reserved from the fresh receipt claim through its
+     completion. Contention before admission leaves this key available for retry. *)
+  Session_registry.with_loaded_lifecycle t.registry request.session_id (fun entry ->
+    claim (fun command_audit ->
+      let%bind () =
+        require_connection_attachment
+          context
+          ~session_id:request.session_id
+          ~attachment_id:request.attachment_id
+      in
+      let%bind () =
+        actor_command
+          command_audit
+          ~plain:(fun () ->
+            Agent_session.Session_actor.detach entry.actor request.attachment_id)
+          ~audited:(fun command_audit ->
+            Agent_session.Session_actor.detach_with_command_audit
+              entry.actor
+              ~command_audit
+              request.attachment_id)
+      in
+      Connection_context.remove_attachment context request.attachment_id;
+      let%map state = Agent_session.Session_actor.state entry.actor in
+      Agent_protocol.Method_result.Session_detach
+        (mutation (Agent_session.Session_state.summary state))))
 ;;
 
 let handle_session_renew_owner t context command_audit request =
@@ -2055,6 +2455,108 @@ let handle_configuration_get t context request =
   Agent_protocol.Method_result.Session_configuration_get view
 ;;
 
+let handle_configuration_options
+      t
+      ~on_release
+      ~actor
+      ~agent_actor
+      context
+      (request : Agent_protocol.Session_configuration_options.Request.t)
+  =
+  let module P = Agent_protocol in
+  let module S = Agent_session in
+  let module Observation = S.Session_actor.Resource_observation in
+  let open Result.Let_syntax in
+  let principal = Connection_context.principal context in
+  let%bind lease =
+    match Connection_context.authoring_negotiation context with
+    | Some lease
+      when Connection_context.Authoring_negotiation.selected
+             lease
+             P.Session_configuration_options.feature -> Ok lease
+    | Some _ | None ->
+      Error
+        (error Incompatible_protocol "session configuration options were not negotiated")
+  in
+  let check_authority () =
+    let%bind () =
+      if
+        Operator_authorization.is_current actor
+        && Connection_context.current_authoring_negotiation context lease
+      then Ok ()
+      else
+        Error
+          (error Permission_denied "configuration observation is no longer authorized")
+    in
+    require_connection_attachment
+      context
+      ~session_id:request.session_id
+      ~attachment_id:request.attachment_id
+  in
+  let%bind () = check_authority () in
+  let%bind factory =
+    Result.of_option
+      t.seed_factory
+      ~error:(error Incompatible_protocol "session configuration options are unavailable")
+  in
+  let%bind entry =
+    Result.of_option
+      (Session_registry.find t.registry request.session_id)
+      ~error:(error Lease_stale "attachment is stale; attach to the session again")
+  in
+  let%bind observation = S.Session_actor.observe_resource_state entry.actor in
+  let visible state =
+    if
+      state_visible_to principal state
+      && List.exists state.S.Session_state.attachments ~f:(fun attachment ->
+        P.Id.Attachment.equal attachment.id request.attachment_id)
+    then Ok ()
+    else Error (error Permission_denied "session or attachment is no longer visible")
+  in
+  let current_state () =
+    let%bind () = check_authority () in
+    let%bind current = Observation.check_current observation in
+    let%bind () =
+      match Session_registry.find t.registry request.session_id with
+      | Some current when phys_equal current.actor entry.actor -> Ok ()
+      | Some _ | None -> Error (error Conflict "session configuration attachment changed")
+    in
+    let%map () = visible current in
+    current
+  in
+  let state = Observation.state observation in
+  let%bind () = visible state in
+  let now () =
+    Eio.Time.now (Eio.Stdenv.clock t.env)
+    |> Time_ns.Span.of_sec
+    |> Time_ns.of_span_since_epoch
+    |> P.Timestamp.of_time_ns
+  in
+  let can_edit state =
+    P.Principal.has_scope principal Send_messages
+    && Result.is_ok
+         (S.Writer_attachment.require state ~attachment_id:request.attachment_id ~now)
+  in
+  let readiness target =
+    match t.provider_operator, agent_actor with
+    | Some provider, Some actor ->
+      Provider_operator_port.configuration_readiness provider ~actor target
+    | _ -> P.Session_configuration_options.Unknown, fun () -> true
+  in
+  let%map options, check =
+    Configuration_options_service.observe
+      ~request
+      ~state
+      ~current_state
+      ~can_edit
+      ~declarations:t.configuration_choices
+      ~policy:(Session_factory.configuration_policy factory)
+      ~readiness
+  in
+  on_release check;
+  P.Method_result.Session_configuration_options options
+;;
+
 let handle_configuration_update
       t
       ?prepared_writer
@@ -2500,6 +3002,7 @@ let restore_target_revision t (state : Agent_session.Session_state.t) target_rev
 
 let commit_prepared
       t
+      ?check_before_commit
       entry
       command_audit
       ~attachment_id
@@ -2523,6 +3026,7 @@ let commit_prepared
         ~expected)
     ~commit:(fun () ->
       Agent_session.Session_actor.commit_reconciled_administration
+        ?check_before_commit
         entry.actor
         ~command_audit
         ~attachment_id
@@ -2570,7 +3074,29 @@ let handle_session_rebuild t ?prepared_writer context command_audit request =
        Agent_protocol.Method_result.Session_rebuild (session_mutation session))
 ;;
 
-let handle_session_upgrade_prompt t ?prepared_writer context command_audit request =
+let current_catalog_upgrade context =
+  let module Upgrade = Agent_protocol.Session.Upgrade_prompt_request in
+  if
+    not
+      (Agent_protocol.Principal.has_scope
+         (Connection_context.principal context)
+         List_prompts)
+  then
+    Error
+      (error Permission_denied "current catalog upgrade requires prompt catalog access")
+  else (
+    match Connection_context.authoring_negotiation context with
+    | Some lease
+      when Connection_context.Authoring_negotiation.selected
+             lease
+             Upgrade.current_catalog_feature -> Ok lease
+    | Some _ | None ->
+      Error
+        (error Incompatible_protocol "current catalog prompt upgrade was not negotiated"))
+;;
+
+let handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audit request =
+  let module Upgrade = Agent_protocol.Session.Upgrade_prompt_request in
   with_writer
     t
     ?prepared_writer
@@ -2581,13 +3107,63 @@ let handle_session_upgrade_prompt t ?prepared_writer context command_audit reque
        let open Result.Let_syntax in
        let%bind state = Agent_session.Session_actor.state entry.actor in
        let%bind () = validate_stopped_revision state request.expected_revision in
-       let%bind (_ : Agent_session.Prompt_revision.t) =
-         restore_target_revision t state request.target_revision
+       let%bind check_before_commit =
+         if request.require_current_catalog
+         then (
+           let%bind lease = current_catalog_upgrade context in
+           let%bind () =
+             match state.lifecycle.desired with
+             | Stopped -> Ok ()
+             | Running ->
+               Error (error Invalid_state "prompt upgrade requires stopped intent")
+           in
+           let%bind () =
+             if
+               Agent_protocol.Id.Prompt_revision.equal
+                 state.spec.prompt_revision_id
+                 request.target_revision
+             then Error (error Conflict "the session already pins this prompt revision")
+             else Ok ()
+           in
+           let check () =
+             let%bind () =
+               if
+                 Operator_authorization.is_current actor
+                 && Connection_context.current_authoring_negotiation context lease
+               then
+                 require_connection_attachment
+                   context
+                   ~session_id:request.session_id
+                   ~attachment_id:request.attachment_id
+               else
+                 Error
+                   (error
+                      Permission_denied
+                      "prompt upgrade authority is no longer current")
+             in
+             let%bind current = current_prompt_revision t state in
+             if
+               Agent_protocol.Id.Prompt_revision.equal
+                 (Agent_session.Prompt_revision.id current)
+                 request.target_revision
+             then Ok ()
+             else Error (error Conflict "the current catalog prompt revision changed")
+           in
+           let%map () = check () in
+           Some check)
+         else (
+           let%map (_ : Agent_session.Prompt_revision.t) =
+             restore_target_revision t state request.target_revision
+           in
+           None)
        in
        let%bind () =
          if Option.is_some state.moderator && not request.allow_migration
          then
-           Error (error Conflict "prompt upgrade requires moderator migration approval")
+           Error
+             (if request.require_current_catalog
+              then Upgrade.Moderator_consent.required
+              else error Conflict "prompt upgrade requires moderator migration approval")
          else Ok ()
        in
        let candidate =
@@ -2596,6 +3172,7 @@ let handle_session_upgrade_prompt t ?prepared_writer context command_audit reque
        let%map session =
          commit_prepared
            t
+           ?check_before_commit
            entry
            command_audit
            ~attachment_id:request.attachment_id
@@ -3017,6 +3594,7 @@ let prepared_writer_attachment command =
   | Provider_logout _
   | Provider_select _
   | Provider_configure_environment _
+  | Provider_observed _
   | Protocol_ping _
   | Server_info
   | Server_health _
@@ -3035,10 +3613,12 @@ let prepared_writer_attachment command =
   | Activity_list _
   | Session_work _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_get _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_attach _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Project_create _
@@ -3054,14 +3634,21 @@ let prepared_writer_attachment command =
   | Session_runs _
   | Session_run _
   | Session_run_start _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Recovery_enable _
   | Recovery_windows _
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
@@ -3075,6 +3662,7 @@ let prepared_writer_attachment command =
   | Session_continue_history _
   | Session_export _
   | Session_delete _
+  | Session_retained_delete _
   | Session_restore _
   | Session_resume _
   | Permission_list _
@@ -3132,6 +3720,17 @@ let authorize_mutation t ?prepared_writer context command =
        with_writer t ?prepared_writer context ~session_id ~attachment_id (fun _ -> Ok ()))
 ;;
 
+let observed_provider_admission context =
+  match Connection_context.authoring_negotiation context with
+  | Some lease
+    when Connection_context.Authoring_negotiation.selected
+           lease
+           Agent_protocol.Provider_operator.observed_feature ->
+    Ok (fun () -> Connection_context.current_authoring_negotiation context lease)
+  | Some _ | None ->
+    Error (error Incompatible_protocol "observed provider operations were not negotiated")
+;;
+
 let dispatch_authorized
       t
       ?prepared_writer
@@ -3142,6 +3741,10 @@ let dispatch_authorized
       ~command_audit
       ~inference_budget
   = function
+  | Agent_protocol.Command.Provider_observed request ->
+    let open Result.Let_syntax in
+    let%bind admit = observed_provider_admission context in
+    Provider_operator_port.dispatch_observed t.provider_operator ~actor ~admit request
   | ( Agent_protocol.Command.Provider_setup _
     | Provider_status _
     | Provider_login_begin _
@@ -3152,22 +3755,27 @@ let dispatch_authorized
     | Provider_configure_environment _ ) as command ->
     Provider_operator_port.dispatch t.provider_operator ~actor command
   | Agent_protocol.Command.Protocol_initialize request ->
-    let open Result.Let_syntax in
-    let%bind response =
-      t.initialize ~principal:(Connection_context.principal context) request
-    in
-    let%map () =
-      match t.authoring with
-      | None ->
-        Connection_context.mark_initialized ~version:response.selected_version context;
-        Ok ()
-      | Some authoring ->
-        Authoring_installation.publish_initialize_and_wait
-          authoring
-          ~connection:context
-          ~response
-    in
-    Agent_protocol.Method_result.Protocol_initialize response
+    Connection_context.with_initialization context (fun () ->
+      let open Result.Let_syntax in
+      let%bind response =
+        t.initialize ~principal:(Connection_context.principal context) request
+      in
+      let%map () =
+        match t.authoring with
+        | None ->
+          Connection_context.mark_initialized
+            ~version:response.selected_version
+            ~enabled_features:response.enabled_features
+            ~max_event_bytes:response.limits.max_event_bytes
+            context;
+          Ok ()
+        | Some authoring ->
+          Authoring_installation.publish_initialize_and_wait
+            authoring
+            ~connection:context
+            ~response
+      in
+      Agent_protocol.Method_result.Protocol_initialize response)
   | Protocol_ping request ->
     Ok (Agent_protocol.Method_result.Protocol_ping (t.ping request))
   | Server_info -> Ok (Agent_protocol.Method_result.Server_info (t.server_info ()))
@@ -3213,12 +3821,15 @@ let dispatch_authorized
       ~f:(fun response -> Agent_protocol.Method_result.Session_search_navigate response)
   | Activity_list request -> handle_activity_list t context request
   | Session_work request -> handle_session_work t context request
-  | Session_get request -> handle_session_get t context request
+  | Session_get request -> handle_session_get t ~on_release context request
   | Session_inference_summary request -> handle_inference_summary t context request
   | Session_inference_observations request ->
     handle_inference_observations t context inference_budget request
   | Session_attach request -> handle_session_attach t context command_audit request
-  | Session_detach request -> handle_session_detach t context command_audit request
+  | Session_attach_observed request ->
+    handle_session_attach_observed t context command_audit request
+  | Session_detach _ ->
+    Error (error Invalid_state "detach requires original receipt admission")
   | Session_renew_owner request ->
     handle_session_renew_owner t context command_audit request
   | Session_start request ->
@@ -3234,44 +3845,125 @@ let dispatch_authorized
   | Recovery_enable request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(Agent_protocol.Session_ref.session_id request.session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map scope = Recovery_window_operator.enable service entry ~on_release request in
-        Agent_protocol.Method_result.Recovery_enable scope)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map scope =
+           Recovery_window_operator.enable service entry ~on_release request
+         in
+         Agent_protocol.Method_result.Recovery_enable scope)
+  | Recovery_context_facts request ->
+    let open Result.Let_syntax in
+    let%bind service = recovery_window_operator t context actor in
+    let%map facts = Recovery_window_operator.context_facts service ~on_release request in
+    Agent_protocol.Method_result.Recovery_context_facts facts
   | Recovery_status request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
-    let%map status = Recovery_window_operator.inspect_rollover service ~on_release request in
+    let%map status =
+      Recovery_window_operator.inspect_rollover service ~on_release request
+    in
     Agent_protocol.Method_result.Recovery_status status
   | Recovery_rollover request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
     let session = P.Recovery_rollover_control.Request.session request in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(P.Session_ref.session_id session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map receipt = Recovery_window_operator.rollover service entry ~on_release request in
-        Agent_protocol.Method_result.Recovery_rollover receipt)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map receipt =
+           Recovery_window_operator.rollover service entry ~on_release request
+         in
+         Agent_protocol.Method_result.Recovery_rollover receipt)
+  | Recovery_checkpoint_rollover request ->
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let%bind service = recovery_window_operator t context actor in
+    let session = P.Recovery_rollover_control.Checkpoint_request.session request in
+    with_attached_writer
+      t
+      context
+      ~session_id:(P.Session_ref.session_id session)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map receipt =
+           Recovery_window_operator.checkpoint_and_rollover
+             service
+             entry
+             ~on_release
+             request
+         in
+         P.Method_result.Recovery_checkpoint_rollover receipt)
   | Recovery_followup request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
     let session = P.Recovery_followup.session request in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(P.Session_ref.session_id session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map status = Recovery_window_operator.followup service entry ~on_release request in
-        P.Method_result.Recovery_followup status)
-  | Recovery_note_shares request ->
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map status =
+           Recovery_window_operator.followup service entry ~on_release request
+         in
+         P.Method_result.Recovery_followup status)
+  | Recovery_owned_notes request ->
     let%map.Result result =
-      Recovery_note_share_operator.dispatch t.seed_factory ~context ~actor
+      Recovery_note_read_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
         ~registry:t.registry
         ~server_id:(Agent_store.Session_store.server_id t.session_store)
-        ~on_release request
+        ~on_release
+        request
+    in
+    Agent_protocol.Method_result.Recovery_owned_notes result
+  | Recovery_note_shared_read request ->
+    let%map.Result result =
+      Recovery_note_shared_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release
+        request
+    in
+    Agent_protocol.Method_result.Recovery_note_shared_read result
+  | Recovery_note_shares request ->
+    let%map.Result result =
+      Recovery_note_share_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release
+        request
     in
     Agent_protocol.Method_result.Recovery_note_shares result
+  | Recovery_note_delivery request ->
+    let%map.Result result =
+      Recovery_note_delivery_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release
+        request
+    in
+    Agent_protocol.Method_result.Recovery_note_delivery result
   | Recovery_windows request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
@@ -3335,10 +4027,36 @@ let dispatch_authorized
     Instruction_operator_service.execute service ~actor ~context request
     |> Result.map ~f:(fun result -> Agent_protocol.Method_result.Instructions result)
   | Session_configuration_get request -> handle_configuration_get t context request
+  | Session_configuration_options request ->
+    handle_configuration_options t ~on_release ~actor ~agent_actor context request
   | Session_configuration_update request ->
     handle_configuration_update t ?prepared_writer context command_audit request
   | Session_run_start request ->
     handle_run_start t ~actor context command_audit request |> run_start_result
+  | Session_run_fresh_query request ->
+    let open Result.Let_syntax in
+    let%bind factory =
+      Result.of_option
+        t.seed_factory
+        ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
+    in
+    let service =
+      Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store
+    in
+    let%map result = Fresh_run_service.query service ~actor ~on_release context request in
+    Agent_protocol.Method_result.Session_run_fresh_query result
+  | Session_run_fresh_start request ->
+    let open Result.Let_syntax in
+    let%bind factory =
+      Result.of_option
+        t.seed_factory
+        ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
+    in
+    let service =
+      Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store
+    in
+    let%map result = Fresh_run_service.start service ~actor ~on_release context request in
+    Agent_protocol.Method_result.Session_run_fresh_start result
   | Session_send_message request ->
     handle_send_message
       t
@@ -3369,8 +4087,8 @@ let dispatch_authorized
   | Session_rebuild request ->
     handle_session_rebuild t ?prepared_writer context command_audit request
   | Session_upgrade_prompt request ->
-    handle_session_upgrade_prompt t ?prepared_writer context command_audit request
-  | Session_delete _ | Session_restore _ | Session_resume _ ->
+    handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audit request
+  | Session_delete _ | Session_retained_delete _ | Session_restore _ | Session_resume _ ->
     Error (error Invalid_state "lifecycle commands require their original receipt owner")
   | Permission_list request -> handle_permission_list t context request
   | Permission_respond request ->
@@ -3438,6 +4156,7 @@ let command_session_id = function
   | Provider_logout _
   | Provider_select _
   | Provider_configure_environment _
+  | Provider_observed _
   | Session_create _
   | Session_seed _
   | Protocol_initialize _
@@ -3472,10 +4191,15 @@ let command_session_id = function
   | Instructions request ->
     Some (Agent_protocol.Instruction_control.Request.session_id request)
   | Session_configuration_get request -> Some request.session_id
+  | Session_configuration_options request -> Some request.session_id
   | Session_configuration_update request -> Some request.session_id
   | Session_inference_summary request -> Some request.session_id
   | Session_inference_observations request -> Some request.session_id
   | Session_attach request -> Some request.session_id
+  | Session_attach_observed request ->
+    Some
+      (Agent_protocol.Session_ref.session_id
+         (Agent_protocol.Session_lifecycle.Observed_attach.reference request))
   | Session_detach request -> Some request.session_id
   | Session_renew_owner request -> Some request.session_id
   | Session_start request -> Some request.session_id
@@ -3484,6 +4208,11 @@ let command_session_id = function
   | Session_stop request -> Some request.session_id
   | Session_cancel_operation request -> Some request.session_id
   | Session_run_start request -> Some request.session_id
+  | Session_run_fresh_query request ->
+    let parent = Agent_protocol.Fresh_run.Query.parent request in
+    Some (Agent_protocol.Session_ref.session_id parent.session)
+  | Session_run_fresh_start request ->
+    Some (Agent_protocol.Session_ref.session_id request.intent.offer.parent.session)
   | Session_send_message request -> Some request.session_id
   | Session_runs request -> Some (Agent_protocol.Session_ref.session_id request.session)
   | Session_run request -> Some (Agent_protocol.Session_ref.session_id request.session)
@@ -3491,17 +4220,35 @@ let command_session_id = function
     Some (Agent_protocol.Session_ref.session_id request.session)
   | Recurrence_control request ->
     Some (Agent_protocol.Session_ref.session_id request.session)
-  | Recovery_enable request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_enable request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_owned_notes request ->
+    let source = Agent_protocol.Recovery_note_read.Request.source request in
+    Some (Agent_protocol.Session_ref.session_id source.session)
+  | Recovery_note_shared_read _ -> None
   | Recovery_note_shares request ->
     let source = Agent_protocol.Recovery_note_share_control.Request.source request in
     Some (Agent_protocol.Session_ref.session_id source.session)
-  | Recovery_windows request -> Some (Agent_protocol.Session_ref.session_id request.session)
-  | Recovery_status request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_note_delivery request ->
+    let source = Agent_protocol.Recovery_note_delivery_control.Request.selected request in
+    Some (Agent_protocol.Session_ref.session_id source.session)
+  | Recovery_windows request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_context_facts request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_status request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_followup request ->
-    Some (Agent_protocol.Session_ref.session_id (Agent_protocol.Recovery_followup.session request))
+    Some
+      (Agent_protocol.Session_ref.session_id
+         (Agent_protocol.Recovery_followup.session request))
   | Recovery_rollover request ->
     Some
       (Agent_protocol.Recovery_rollover_control.Request.session request
+       |> Agent_protocol.Session_ref.session_id)
+  | Recovery_checkpoint_rollover request ->
+    Some
+      (Agent_protocol.Recovery_rollover_control.Checkpoint_request.session request
        |> Agent_protocol.Session_ref.session_id)
   | Recovery_range request ->
     Some
@@ -3531,6 +4278,10 @@ let command_session_id = function
   | Session_rebuild request -> Some request.session_id
   | Session_upgrade_prompt request -> Some request.session_id
   | Session_delete request -> Some request.session_id
+  | Session_retained_delete request ->
+    Some
+      (Agent_protocol.Session_lifecycle.Retained_delete.reference request
+       |> Agent_protocol.Session_ref.session_id)
   | Session_restore request | Session_resume request ->
     Some
       (Agent_protocol.Session_lifecycle.Request.expected request
@@ -3600,7 +4351,8 @@ let receipt_summary ~session_id result =
     Ok (R.Created_session value.session_id)
   | Agent_protocol.Method_result.Session_create value ->
     Ok (R.Created_session value.session.id)
-  | Session_attach value -> Ok (R.Attached_session value.attachment.session_id)
+  | Session_attach value | Session_attach_observed value ->
+    Ok (R.Attached_session value.attachment.session_id)
   | Session_detach value | Session_renew_owner (_, value) -> mutation value
   | Session_start value
   | Session_update_organization value
@@ -3654,7 +4406,16 @@ let receipt_summary ~session_id result =
             ; mutation = value.mutation
             }))
   | Session_delete value -> Ok (R.Deleted_session value.session_id)
-  | Session_restore value | Session_resume value ->
+  | Session_retained_delete value
+    when Agent_protocol.Session_lifecycle.Result.Action.equal
+           (Agent_protocol.Session_lifecycle.Result.action value)
+           Remove ->
+    let expected = Agent_protocol.Session_lifecycle.Result.expected value in
+    Ok
+      (R.Deleted_session
+         (Agent_protocol.Session_ref.session_id
+            (Agent_protocol.Session_lifecycle.Expected.reference expected)))
+  | Session_retained_delete value | Session_restore value | Session_resume value ->
     let expected = Agent_protocol.Session_lifecycle.Result.expected value in
     mutation
       Agent_protocol.Mutation_result.
@@ -3701,6 +4462,7 @@ let receipt_summary ~session_id result =
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _
@@ -3717,15 +4479,22 @@ let receipt_summary ~session_id result =
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
   | Recurrence_query _
   | Recurrence_control _
   | Instructions _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Authoring _ -> Error (error Invalid_request "method has no generic command receipt")
 ;;
 
@@ -3844,7 +4613,20 @@ let handle_command_receipt
       let%bind () = seed_authority t ~actor context original in
       let%bind () = reconcile_pending_seed t context command in
       seed_authority t ~actor context original
+    | Session_attach_observed original -> authorize_observed_attach t context original
+    | Session_upgrade_prompt original when original.require_current_catalog ->
+      let%bind lease = current_catalog_upgrade context in
+      if
+        Operator_authorization.is_current actor
+        && Connection_context.current_authoring_negotiation context lease
+      then Ok ()
+      else Error (error Permission_denied "prompt upgrade receipt authority changed")
     | _ -> Ok ()
+  in
+  let%bind reauthorize =
+    match command with
+    | Session_retained_delete request -> retained_authorization t ~actor context request
+    | _ -> Ok (fun () -> Ok ())
   in
   if Organization_service.handles command
   then
@@ -3856,9 +4638,23 @@ let handle_command_receipt
       command
     |> Result.map ~f:(fun value -> Agent_protocol.Method_result.Command_receipt value)
   else if Provider_operator_port.is_provider_command command
-  then
-    Provider_operator_port.receipt t.provider_operator ~actor command
-    |> Result.map ~f:(fun receipt -> Agent_protocol.Method_result.Command_receipt receipt)
+  then (
+    let%bind actor =
+      match command with
+      | Provider_observed _ ->
+        let%map is_current = observed_provider_admission context in
+        Operator_authorization.restrict actor ~is_current
+      | _ -> Ok actor
+    in
+    let%bind receipt =
+      Provider_operator_port.receipt t.provider_operator ~actor command
+    in
+    let%map () =
+      if Operator_authorization.is_current actor
+      then Ok ()
+      else Error (error Permission_denied "provider receipt authorization changed")
+    in
+    Agent_protocol.Method_result.Command_receipt receipt)
   else (
     let%bind identity =
       Result.of_option
@@ -3868,11 +4664,23 @@ let handle_command_receipt
     let%bind digest = request_digest command in
     let key = idempotency_key principal command identity in
     let visible session_id =
-      Session_registry.read_state t.registry session_id ~authorize:(fun session ->
-        if session_visible_to principal session
-        then Ok ()
-        else Error (error Permission_denied "receipt session is not visible"))
-      |> Result.map ~f:(fun _ -> ())
+      match command with
+      | Session_attach_observed original ->
+        let%bind guard = observed_attach_guard t context original in
+        if
+          Agent_protocol.Id.Session.equal
+            session_id
+            (Observed_session_attach.session_id guard)
+        then Observed_session_attach.authorize_visible guard
+        else
+          Error
+            (error Permission_denied "receipt session does not match observed session")
+      | _ ->
+        Session_registry.read_state t.registry session_id ~authorize:(fun session ->
+          if session_visible_to principal session
+          then Ok ()
+          else Error (error Permission_denied "receipt session is not visible"))
+        |> Result.map ~f:(fun _ -> ())
     in
     match
       Agent_store.Idempotency_store.lookup t.idempotency_store ~key ~request_digest:digest
@@ -3894,7 +4702,9 @@ let handle_command_receipt
         && Agent_store.Idempotency_store.equal_retention record.retention Protected
         &&
         match command, record.outcome with
-        | Agent_protocol.Command.Session_delete { policy = Remove; _ }, Success _ -> true
+        | ( ( Agent_protocol.Command.Session_delete { policy = Remove; _ }
+            | Session_retained_delete { policy = Remove; _ } )
+          , Success _ ) -> true
         | _, (Pending | Failure _ | Success _) -> false
       in
       let visible_original session_id =
@@ -3967,13 +4777,18 @@ let handle_command_receipt
         in
         Agent_protocol.Method_result.Command_receipt receipt
       in
-      (match guarded () with
-       | Error failure when Agent_protocol.Error.equal_code failure.code Session_not_found
-         -> Ok (Agent_protocol.Method_result.Command_receipt Unavailable)
-       | result -> result))
+      let%bind result =
+        match guarded () with
+        | Error failure
+          when Agent_protocol.Error.equal_code failure.code Session_not_found ->
+          Ok (Agent_protocol.Method_result.Command_receipt Unavailable)
+        | result -> result
+      in
+      let%map () = reauthorize () in
+      result)
 ;;
 
-let handle_lifecycle t context command request =
+let handle_lifecycle t context ?(reauthorize = fun () -> Ok ()) command request =
   let open Result.Let_syntax in
   let principal = Connection_context.principal context in
   let%bind identity =
@@ -3985,6 +4800,7 @@ let handle_lifecycle t context command request =
   let%bind digest = request_digest command in
   let%bind cached =
     Eio.Mutex.use_rw ~protect:true t.idempotency_mutex (fun () ->
+      let%bind () = reauthorize () in
       match
         Agent_store.Idempotency_store.lookup
           t.idempotency_store
@@ -4006,26 +4822,14 @@ let handle_lifecycle t context command request =
       | Replay { outcome = Success _; retention = Standard; _ } ->
         Error (error Persistence_error "lifecycle receipt lacks protected retention")
       | Missing ->
-        let remove =
-          match request with
-          | Session_lifecycle_service.Request.Delete { policy = Remove; _ } -> true
-          | Delete { policy = Archive; _ } | Restore _ | Resume _ -> false
-        in
+        let remove = Session_lifecycle_service.Request.is_remove request in
         pending_record ~remove t key digest Protected |> Result.map ~f:(fun _ -> None))
   in
   match cached with
   | Some cached_outcome ->
-    let session_id, allow_removed =
-      match request with
-      | Session_lifecycle_service.Request.Delete request ->
-        ( request.session_id
-        , Result.is_ok cached_outcome
-          && Agent_protocol.Session.Delete_request.equal_policy request.policy Remove )
-      | Restore request | Resume request ->
-        ( Agent_protocol.Session_lifecycle.Request.expected request
-          |> Agent_protocol.Session_lifecycle.Expected.reference
-          |> Agent_protocol.Session_ref.session_id
-        , false )
+    let session_id = Session_lifecycle_service.Request.session_id request in
+    let allow_removed =
+      Result.is_ok cached_outcome && Session_lifecycle_service.Request.is_remove request
     in
     let checked =
       Session_registry.read_state t.registry session_id ~authorize:(fun session ->
@@ -4041,6 +4845,7 @@ let handle_lifecycle t context command request =
              && Agent_protocol.Error.equal_code failure.code Session_not_found -> Ok ()
       | result -> result
     in
+    let%bind () = reauthorize () in
     cached_outcome
   | None ->
     (match
@@ -4049,6 +4854,7 @@ let handle_lifecycle t context command request =
          ~key
          ~request_digest:digest
          ~authorize:(fun summary ->
+           let%bind () = reauthorize () in
            if session_visible_to principal summary
            then Ok ()
            else Error (error Permission_denied "session is not visible"))
@@ -4060,7 +4866,7 @@ let handle_lifecycle t context command request =
        (match request with
         | Session_lifecycle_service.Request.Delete request ->
           Connection_context.remove_session_attachments context request.session_id
-        | Restore _ | Resume _ -> ());
+        | Retained_delete _ | Restore _ | Resume _ -> ());
        Ok value
      | Error failure -> Error (Session_lifecycle_service.Failure.error failure))
 ;;
@@ -4171,6 +4977,15 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
     handle_command_receipt t ~actor context request
   | Session_delete request ->
     handle_lifecycle t context command (Session_lifecycle_service.Request.Delete request)
+  | Session_retained_delete request ->
+    let open Result.Let_syntax in
+    let%bind reauthorize = retained_authorization t ~actor context request in
+    handle_lifecycle
+      t
+      context
+      ~reauthorize
+      command
+      (Session_lifecycle_service.Request.Retained_delete request)
   | Session_restore request ->
     handle_lifecycle t context command (Session_lifecycle_service.Request.Restore request)
   | Session_resume request ->
@@ -4185,10 +5000,9 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
          context
          command
          identity
-         ~prepare:(fun () ->
-           Ok
-             (fun command_audit ->
-               handle_run_start t ~actor context command_audit request))
+         ~admit:(fun claim ->
+           claim (fun command_audit ->
+             handle_run_start t ~actor context command_audit request))
          ~complete:(fun ~key ~digest outcome ->
            match outcome with
            | Agent_session.Run_admission_outcome.Admitted _ | Rejected _ ->
@@ -4207,26 +5021,56 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
          ~inference_budget
          command
      | Some identity ->
-       handle_idempotent t context command identity ~prepare:(fun () ->
-         let open Result.Let_syntax in
-         let%map prepared_writer =
-           match prepared_writer_attachment command with
-           | None -> Ok None
-           | Some (session_id, attachment_id) ->
-             with_writer t context ~session_id ~attachment_id (fun entry ->
-               Ok (Some (Prepared_writer.create entry ~session_id ~attachment_id)))
-         in
-         fun command_audit ->
-           handle_authorized
-             t
-             ~on_release
-             ?prepared_writer
-             ~actor
-             ~agent_actor
-             ~context
-             ~command_audit
-             ~inference_budget
-             command))
+       handle_idempotent t context command identity ~admit:(fun claim ->
+         match command with
+         | Session_detach request -> admit_session_detach t context request claim
+         | _ ->
+           let open Result.Let_syntax in
+           let%bind prepared_writer =
+             match prepared_writer_attachment command with
+             | None -> Ok None
+             | Some (session_id, attachment_id) ->
+               with_writer t context ~session_id ~attachment_id (fun entry ->
+                 Ok (Some (Prepared_writer.create entry ~session_id ~attachment_id)))
+           in
+           claim (fun command_audit ->
+             handle_authorized
+               t
+               ~on_release
+               ?prepared_writer
+               ~actor
+               ~agent_actor
+               ~context
+               ~command_audit
+               ~inference_budget
+               command)))
+;;
+
+let project_result t context command result =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let principal = Connection_context.principal context in
+  match command, result with
+  | P.Command.Session_get request, P.Method_result.Session_get snapshot ->
+    (match subscribed_history_request request with
+     | None -> Principal_projection.result principal result
+     | Some page ->
+       let%bind () = authorize_subscribed_history context request.session_id page in
+       let%map projected =
+         Subscribed_history_response.page t.pagination principal page snapshot
+       in
+       P.Public.Result.Session_get projected)
+  | Session_attach { history_budget = Some _; _ }, Session_attach attached
+  | Session_attach_observed _, Session_attach_observed attached ->
+    let%bind () =
+      require_connection_attachment
+        context
+        ~session_id:attached.attachment.session_id
+        ~attachment_id:attached.attachment.id
+    in
+    let%bind _ = bounded_history_cap context in
+    Principal_projection.result principal result
+  | _ -> Principal_projection.result principal result
 ;;
 
 let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
@@ -4255,6 +5099,9 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Session_continue_history _
       | Session_cancel_pending_input _
       | Session_replace_pending_input _ -> authorize_mutation t context command
+      | Session_upgrade_prompt request when request.require_current_catalog ->
+        let%bind () = authorize_mutation t context command in
+        current_catalog_upgrade context |> Result.map ~f:ignore
       | Prompt_dependencies_status | Prompt_dependencies_update _ ->
         dependency_authority actor
       | Session_run_start request ->
@@ -4273,6 +5120,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
                else Error (error Permission_denied "run session is no longer visible"))
       | Job_cancel request ->
         read_visible_state t context request.session_id |> Result.map ~f:(fun _ -> ())
+      | Session_attach_observed request -> authorize_observed_attach t context request
       | Schedule_cancel request ->
         read_visible_state t context request.session_id |> Result.map ~f:(fun _ -> ())
       | Permission_respond request ->
@@ -4283,8 +5131,15 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
     let register check = release := Some check in
     let outcome =
       Result.bind
-        (execute t ~on_release:register ~actor ~agent_actor context ~inference_budget command)
-        ~f:(Principal_projection.result (Connection_context.principal context))
+        (execute
+           t
+           ~on_release:register
+           ~actor
+           ~agent_actor
+           context
+           ~inference_budget
+           command)
+        ~f:(project_result t context command)
     in
     let outcome =
       match command with
@@ -4302,18 +5157,51 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_history _
       | Recovery_range _
       | Recovery_asset_read _
+      | Recovery_context_facts _
       | Recovery_status _
       | Recovery_rollover _
+      | Recovery_checkpoint_rollover _
       | Recovery_followup _
+      | Recovery_owned_notes _
+      | Recovery_note_delivery _
       | Recovery_note_shares _ -> Some "context recovery"
       | Goal_query _ | Goal_control _ -> Some "Goal"
       | Recurrence_query _ | Recurrence_control _ -> Some "Recurrence"
+      | Session_run_fresh_query _ | Session_run_fresh_start _ -> Some "fresh Run"
       | _ -> None
     in
-    match audit_outcome t context command outcome, outcome, operator with
+    let audited =
+      match command with
+      | Recovery_note_shared_read _ -> Ok ()
+      | _ -> audit_outcome t context command outcome |> Result.map ~f:ignore
+    in
+    let module Recurrence = Agent_protocol.Recurrence_control in
+    let recurrence_acknowledgement =
+      match command with
+      | Recurrence_control _ ->
+        Some
+          (Connection_context.feature_selected
+             context
+             Recurrence.Features.acknowledgement)
+      | _ -> None
+    in
+    let unavailable_outcome failure =
+      match recurrence_acknowledgement with
+      | Some true -> Recurrence.Acknowledgement.unavailable failure
+      | None | Some false -> failure
+    in
+    let visible_error (failure : Agent_protocol.Error.t) =
+      match recurrence_acknowledgement with
+      | Some false when Recurrence.Acknowledgement.is_unavailable failure ->
+        { failure with data = `Null }
+      | None | Some _ -> failure
+    in
+    match audited, outcome, operator with
     | Ok _, Ok _, Some name when not (Operator_authorization.is_current actor) ->
       (* Audit publication can yield after the original snapshot/receipt check. *)
-      Error (error Permission_denied (name ^ " authority expired or was revoked"))
+      Error
+        (unavailable_outcome
+           (error Permission_denied (name ^ " authority expired or was revoked")))
     | Ok _, Ok _, Some _ ->
       (match command, t.recurrence_operator with
        | ( ( Recovery_enable _
@@ -4321,31 +5209,64 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
            | Recovery_history _
            | Recovery_range _
            | Recovery_asset_read _
+           | Recovery_context_facts _
            | Recovery_status _
            | Recovery_rollover _
+           | Recovery_checkpoint_rollover _
            | Recovery_followup _
-           | Recovery_note_shares _ )
+           | Recovery_owned_notes _
+           | Recovery_note_delivery _
+           | Recovery_note_shares _
+           | Session_run_fresh_query _
+           | Session_run_fresh_start _ )
          , _ ) ->
          let%bind check =
            Result.of_option
              !release
-             ~error:(error Permission_denied "missing recovery response authority")
+             ~error:(error Permission_denied "missing operator response authority")
          in
          let%bind () = check () in
          on_release check;
          outcome
        | Recurrence_control request, Some operator ->
-         Result.bind (operator.check_disclosure ~actor ~context request) ~f:(fun () ->
-           outcome)
+         let check () =
+           operator.check_disclosure ~actor ~context request
+           |> Result.map_error ~f:visible_error
+         in
+         let%bind () = check () in
+         on_release check;
+         outcome
        | _ -> outcome)
-    | Ok _, _, _ | Error _, Error _, _ -> outcome
+    | Ok _, Ok _, None ->
+      (match command, !release with
+       | Recovery_note_shared_read _, release ->
+         let%bind check =
+           Result.of_option
+             release
+             ~error:(Agent_protocol.Recovery_note_shared_read.unavailable ())
+         in
+         let%bind () = check () in
+         on_release check;
+         outcome
+       | Session_configuration_options _, Some check ->
+         let%bind () = check () in
+         on_release check;
+         outcome
+       | Session_get request, Some check
+         when Option.is_some (subscribed_history_request request) ->
+         let%bind () = check () in
+         on_release check;
+         outcome
+       | _ -> outcome)
+    | Ok _, Error failure, _ | Error _, Error failure, _ -> Error (visible_error failure)
     | Error failure, Ok _, Some name ->
       Error
-        (Agent_protocol.Error.create
-           failure.code
-           ~message:(name ^ " response audit could not be published")
-           ~retryable:failure.retryable
-           ())
+        (unavailable_outcome
+           (Agent_protocol.Error.create
+              failure.code
+              ~message:(name ^ " response audit could not be published")
+              ~retryable:failure.retryable
+              ()))
     | Error failure, Ok _, None -> Error failure)
 ;;
 

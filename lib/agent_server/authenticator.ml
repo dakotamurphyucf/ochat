@@ -162,7 +162,11 @@ let parse_record sexp =
   let%bind digest = field fields "token_sha256" >>= atom "token_sha256" >>= decode_hex in
   let%bind principal = parse_principal fields in
   let%map expires_at = optional_field fields "expires_at" >>= parse_expiration in
-  { digest; actor = Operator_authorization.nonexpiring_static principal; expires_at }
+  { digest
+  ; actor =
+      Operator_authorization.static_bearer ~principal ~token_digest:digest ~expires_at
+  ; expires_at
+  }
 ;;
 
 let parse contents =

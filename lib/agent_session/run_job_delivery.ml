@@ -62,7 +62,7 @@ module Key = struct
     match wake.occurrence with
     | Job_completion { job_id; attempt } ->
       Some { run_id = wake.run_id; job_id; generation = wake.source.generation; attempt }
-    | Delivered_timer _ | Subscription_delivery _ -> None
+    | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> None
   ;;
 end
 
@@ -199,7 +199,7 @@ let capture (run : P.Run.t) ~(frame : Frame.t) =
         (match wake.occurrence with
         | Job_completion { job_id; attempt } ->
           P.Id.Job.equal job_id frame.job_id && Int.equal attempt frame.attempt
-        | Delivered_timer _ | Subscription_delivery _ -> false)
+        | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
     | Admitted | Active | Terminal _ -> false
   in
   if
@@ -394,7 +394,7 @@ let validate_owner t ~(run : P.Run.t) ~proof ~pending_wait ~current_source =
       match wake.occurrence with
       | Job_completion { job_id; attempt } ->
         P.Id.Job.equal job_id t.frame.job_id && Int.equal attempt t.frame.attempt
-      | Delivered_timer _ | Subscription_delivery _ -> false)
+      | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
   in
   let disposition_matches =
     match t.disposition, run.lifecycle with

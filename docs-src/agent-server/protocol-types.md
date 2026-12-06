@@ -414,8 +414,8 @@ module Diagnostic : sig
 
   type t
 
-  (** Actual Chatml_diagnostic has a message, optional owned site and related
-      sites, not a severity or machine code. A missing site is distinct from a
+  (** A diagnostic carries a message, optional owned site and related sites.
+      A missing site is distinct from a
       zero-width site; no legacy unowned span becomes a source claim. *)
   val create
     :  message:string
@@ -426,6 +426,20 @@ module Diagnostic : sig
   val message : t -> string
   val site : t -> Site.t option
   val related : t -> Related.t list
+
+  module Repair : sig
+    type t
+
+    val range : t -> Byte_range.t
+    val replacement : t -> string
+  end
+
+  (** Adds a bounded member spelling to the exact primary site. The repair
+      addresses the authored projection when supplied. Missing, empty,
+      approximate and unresolved external sites cannot carry an edit. *)
+  val with_member_repair : t -> replacement:string -> (t, Error.t) result
+
+  val repair : t -> Repair.t option
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -719,13 +733,30 @@ module Query : sig
     | Type_parameter
   [@@deriving compare, equal, sexp_of]
 
+  type navigation_purpose =
+    | Declaration
+    | Binding_references
+  [@@deriving compare, equal, sexp_of]
+
+  type navigation_coordinates =
+    | Compiled_source
+    | Authored_document
+  [@@deriving compare, equal, sexp_of]
+
   type kind =
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
+    | Check_configured_exports
     | Syntax_at
+    | Navigate of
+        { purpose : navigation_purpose
+        ; coordinates : navigation_coordinates
+        ; after : Page.Cursor.t option
+        }
   [@@deriving compare, equal, sexp_of]
 
   module Request : sig
@@ -744,6 +775,7 @@ module Query : sig
     val byte_offset : t -> int
     val kind : t -> kind
     val max_items : t -> int
+    val navigation_scope : t -> Jsonaf.t option
     val equal : t -> t -> bool
     val sexp_of_t : t -> Core.Sexp.t
     val to_json : t -> Jsonaf.t
@@ -916,13 +948,40 @@ module Query : sig
     val configured_module_of_json : Jsonaf.t -> (configured_module, Error.t) result
   end
 
+  (** Sites report the checked declaration or checked references in the admitted
+      closure. The cursor continues the same certified query and grants no rights. *)
+  type navigation =
+    | Navigation_page of Site.t Page.t
+    | No_binding
+    | Ambiguous_binding
+    | Unlocated_binding
+    | Unchecked_source
+    | No_exact_document_point
+
+  type configured_member =
+    { name : string
+    ; signature : Display.t
+    }
+
+  (** Names are complete ChatML members of at most 256 ASCII bytes. Uppercase
+      names can identify public nested modules. Variant tags appear in a
+      member's signature rather than as standalone members. *)
+  type configured_exports =
+    | Checked_members of configured_member page
+    | Qualifier_unavailable
+    | Qualifier_shadowed
+    | Configured_module_unchecked
+
   type payload =
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
     | Type_result of Display.t selected
+    | No_exact_authored_point
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found
+    | Navigation_result of navigation
+    | Configured_exports_result of configured_exports
 
   type t
 
@@ -2340,6 +2399,9 @@ module Features : sig
       are selected separately only after their handlers are installed. *)
   val core : string
 
+  (** Separately negotiated corroboration of a currently admitted host root. *)
+  val root_recovery : string
+
   (** Separately negotiated immutable upload access. An upload-only principal
       need not select [core] or open a source context. *)
   val bundle : string
@@ -2347,6 +2409,14 @@ module Features : sig
   (** Selected separately from source access, and advertised only when the
       corresponding analyze/query or lexical/assistance handlers are installed. *)
   val semantic : string
+
+  val binding_navigation : string
+  val authored_type_at : string
+  val configured_exports : string
+
+  (** Optional checked member repairs on Analyze responses. Also requires
+      the ordinary semantic feature; selection alone grants no source access. *)
+  val diagnostic_repairs : string
 
   (** Lexical scanning and early assistance may be installed independently.
       Neither feature implies a selected Build or semantic analysis. *)
@@ -2369,6 +2439,7 @@ module Method : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery
     | Host_list
     | Host_read
     | Context_open
@@ -2380,6 +2451,7 @@ module Method : sig
     | Document_replace
     | Document_close
     | Bundle_begin
+    | Bundle_read_begin
     | Bundle_chunk
     | Bundle_commit
     | Bundle_status
@@ -2769,7 +2841,8 @@ module Context : sig
   end
 
   module Close_result : sig
-    (** Final generation of a closed context; no active view is returned. *)
+    (** Closing removes the requested active generation. The receipt identifies that
+        same generation. *)
     type t = private
       { id : Id.Authoring_context.t
       ; host : Id.Server.t
@@ -3084,6 +3157,31 @@ module Source_read : sig
     val of_json : Jsonaf.t -> (t, Error.t) Result.t
   end
 
+  (** Available only when both [core] and [root_recovery] were selected. The
+      fresh connection root is the sole selector. The opaque binding can only
+      corroborate continuity; the server never accepts it as authorization. *)
+  module Root_recovery : sig
+    module Request : sig
+      type t = private { root : Id.Authoring_root.t } [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+
+    module Response : sig
+      type t = private
+        { root : Id.Authoring_root.t
+        ; binding : Chatml_source.Digest.t option
+        }
+      [@@deriving sexp_of]
+
+      val create : root:Id.Authoring_root.t -> binding:Chatml_source.Digest.t option -> t
+      val to_json : t -> Jsonaf.t
+      val of_json : Jsonaf.t -> (t, Error.t) Result.t
+    end
+  end
+
   module Host_list_request : sig
     type t = private
       { root : Id.Authoring_root.t
@@ -3236,6 +3334,7 @@ module Request : sig
   type t =
     | Capabilities
     | Roots
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Request.t
     | Host_list of Authoring_context.Source_read.Host_list_request.t
     | Host_read of Authoring_context.Source_read.Host_read_request.t
     | Context_open of Authoring_context.Context.Open_request.t
@@ -3247,6 +3346,7 @@ module Request : sig
     | Document_replace of Authoring_context.Document.Replace_request.t
     | Document_close of Authoring_context.Document.Close_request.t
     | Bundle_begin of Authoring_bundle.Bundle.Begin.request
+    | Bundle_read_begin of Authoring_bundle.Bundle.Begin.request
     | Bundle_chunk of Authoring_bundle.Bundle.Chunk.request
     | Bundle_commit of Authoring_bundle.Bundle.Commit.request
     | Bundle_status of Authoring_bundle.Bundle.Status.request
@@ -3267,6 +3367,7 @@ module Response : sig
   type t =
     | Capabilities of Authoring_common.Capabilities.t
     | Roots of Authoring_context.Source_read.Roots_result.t
+    | Root_recovery of Authoring_context.Source_read.Root_recovery.Response.t
     | Host_list of Authoring_context.Source_read.Host_list_result.t
     | Host_read of Authoring_context.Source_read.Host_read_result.t
     | Context_open of Authoring_context.Context.t
@@ -3278,6 +3379,7 @@ module Response : sig
     | Document_replace of Authoring_context.Document.Result.t
     | Document_close of Authoring_context.Document.Result.t
     | Bundle_begin of Authoring_bundle.Bundle.Begin.response
+    | Bundle_read_begin of Authoring_bundle.Bundle.Begin.response
     | Bundle_chunk of Authoring_bundle.Bundle.Chunk.response
     | Bundle_commit of Authoring_bundle.Bundle.Commit.response
     | Bundle_status of Authoring_bundle.Bundle.Status.t
@@ -3395,6 +3497,60 @@ module Chunk : sig
 end
 ```
 
+## bounded_history
+
+[implementation](../../lib/agent_protocol/bounded_history.ml) · [interface](../../lib/agent_protocol/bounded_history.mli)
+
+```ocaml
+(** Shared serialization accounting and tail admission for subscribed history.
+    The budget applies independently to canonical history, effective history
+    and deferred entries. A clipped tail preserves contiguous order. *)
+
+val entry_bytes : Public_history.t -> int
+
+val admit_entry
+  :  History_budget.t
+  -> Public_history.t
+  -> (Public_history.t * int, Error.t) result
+
+(** Select a contiguous newest suffix. The input is newest first, the result
+    oldest first. The boolean reports whether an older entry was omitted. *)
+val take_tail
+  :  History_budget.t
+  -> 'a list
+  -> project:('a -> (Public_history.t, Error.t) result)
+  -> (Public_history.t list * bool, Error.t) result
+
+val append
+  :  History_budget.t
+  -> Public_history.Window.t
+  -> Public_history.t list
+  -> discard_previous:bool
+  -> (Public_history.Window.t, Error.t) result
+
+val validate_entries : History_budget.t -> Public_history.t list -> (unit, Error.t) result
+val validate_snapshot : History_budget.t -> Public_snapshot.t -> (unit, Error.t) result
+
+val advance_deferred
+  :  History_budget.t
+  -> Public_history.t list
+  -> Public_durable_event.t
+  -> (Public_history.t list, Error.t) result
+```
+
+## chatml_identifier
+
+[implementation](../../lib/agent_protocol/chatml_identifier.ml) · [interface](../../lib/agent_protocol/chatml_identifier.mli)
+
+```ocaml
+(** Common byte shape for the ChatML lexer's lower- and upper-case identifiers. *)
+val has_identifier_spelling : string -> max_bytes:int -> bool
+
+(** A complete field name, excluding reserved keywords, literals and the
+    wildcard. Modules can be uppercase; a variant tag is not a member name. *)
+val is_member : string -> max_bytes:int -> bool
+```
+
 ## command
 
 [implementation](../../lib/agent_protocol/command.ml) · [interface](../../lib/agent_protocol/command.mli)
@@ -3413,6 +3569,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t
@@ -3431,6 +3588,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])
@@ -3438,10 +3596,16 @@ type t =
   | Recovery_history of (Recovery_history_request.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of
+      (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -3450,6 +3614,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t
@@ -3469,6 +3634,8 @@ type t =
   | Session_cancel_operation of Session.Cancel_operation_request.t
   | Session_runs of Run_query.Request.t
   | Session_run of Run_query.Lookup_request.t
+  | Session_run_fresh_query of (Fresh_run.Query.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Start_request.t[@sexp.opaque])
   | Session_run_start of Run_start.t
   | Session_send_message of Session.Send_message_request.t
   | Session_pending_inputs of Pending_query.Request.t
@@ -3484,6 +3651,7 @@ type t =
   | Session_rebuild of Session.Rebuild_request.t
   | Session_upgrade_prompt of Session.Upgrade_prompt_request.t
   | Session_delete of Session.Delete_request.t
+  | Session_retained_delete of Session_lifecycle.Retained_delete.t
   | Session_restore of Session_lifecycle.Request.t
   | Session_resume of Session_lifecycle.Request.t
   | Permission_list of Permission.List_request.t
@@ -3501,6 +3669,9 @@ type t =
   | Ingress_submit of Ingress.Submit_request.t
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
+
+(** The individual attach and page frames on the bounded subscribed path. *)
+val requests_bounded_history : t -> bool
 
 (** [method_name t] returns the stable protocol method. *)
 val method_name : t -> string
@@ -4842,6 +5013,15 @@ module Completion_page = Developer_repl_wire_completion.Page
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
+end
+
+module Observed_close_rejection : sig
+  (** A settled rejection recorded under the guarded Close key. Generic lease
+      expiry or an unknown comparison ID does not resolve an uncertain Close. *)
+  val epoch_changed : Error.t
+
+  val is_epoch_changed : Error.t -> bool
 end
 
 module Limits : sig
@@ -5358,6 +5538,7 @@ module Request : sig
     | Task_cancel_and_wait of Developer_common.Lookup.t
     | Reset_and_wait of Current_epoch.t
     | Close_and_wait of Lookup.t
+    | Close_observed_epoch_and_wait of Current_epoch.t
     | Watch of Watch_key.t
     | Unwatch of Watch_key.t
 
@@ -5389,6 +5570,7 @@ module Response : sig
     | Task_cancel_and_wait of Task_view.t
     | Reset_and_wait of View.t
     | Close_and_wait
+    | Close_observed_epoch_and_wait
     | Watch
     | Unwatch
 
@@ -5432,6 +5614,7 @@ end
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
 end
 
 module Limits : sig
@@ -6900,6 +7083,169 @@ val of_json : Jsonaf.t -> (t, Error.t) result
 val list_of_json : Jsonaf.t -> (t list, Error.t) result
 ```
 
+## fresh_run
+
+[implementation](../../lib/agent_protocol/fresh_run.ml) · [interface](../../lib/agent_protocol/fresh_run.mli)
+
+```ocaml
+(** Manual one-time startup of a host-declared authored worker in a fresh child.
+    The selected source and returned receipts supply data, never authority. *)
+
+val feature : string
+val max_offers : int
+
+module Parent : sig
+  type t = private
+    { session : Session_ref.t
+    ; generation : int
+    }
+  [@@deriving equal]
+
+  val create : session:Session_ref.t -> generation:int -> (t, Error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Offer : sig
+  (** Exactly the public portion of an eligible capture. The hash binds the
+      host's complete verified capture, including undisclosed authority facts. *)
+  type t = private
+    { parent : Parent.t
+    ; parent_revision : Id.Prompt_revision.t
+    ; worker : string
+    ; capture_revision : Id.Prompt_revision.t
+    ; capture_sha256 : string
+    ; mode : Run.Mode.t
+    }
+  [@@deriving equal]
+
+  val create
+    :  parent:Parent.t
+    -> parent_revision:Id.Prompt_revision.t
+    -> worker:string
+    -> capture_revision:Id.Prompt_revision.t
+    -> capture_sha256:string
+    -> mode:Run.Mode.t
+    -> (t, Error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Intent : sig
+  (** Selecting the offered authored startup carries no ordinary transcript
+      message. The mode and exact capture are part of the keyed original. *)
+  type t = private
+    { offer : Offer.t
+    ; key : Idempotency_key.t
+    }
+  [@@deriving equal]
+
+  val create : offer:Offer.t -> key:Idempotency_key.t -> (t, Error.t) result
+  val digest : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Start_request : sig
+  type t = private
+    { intent : Intent.t
+    ; attachment_id : Id.Attachment.t
+    }
+
+  (** Physical writer custody is checked independently of the original intent. *)
+  val create : intent:Intent.t -> attachment_id:Id.Attachment.t -> (t, Error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+(** Read the original admission without sending another startup intent. *)
+module Receipt_query : sig
+  type t = private
+    { parent : Parent.t
+    ; key : Idempotency_key.t
+    ; request_sha256 : string
+    }
+  [@@deriving equal]
+
+  val of_intent : Intent.t -> t
+
+  (** The internal child startup uses a separate deterministic key and digest. The
+      expected live revision still gates admission but is not part of this digest. *)
+  val child_run_key : t -> (Idempotency_key.t, Error.t) result
+
+  val child_run_digest : t -> child:Session_ref.t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Receipt : sig
+  type phase =
+    | Reserved
+    | Child_created
+    | Run_admitted of
+        { admission : Run_receipt.t
+        ; terminal : Run_receipt.t option
+        }
+  [@@deriving equal]
+
+  type t = private
+    { original : Receipt_query.t
+    ; child : Session_ref.t
+    ; phase : phase
+    }
+  [@@deriving equal]
+
+  (** The child is a different session on the same host. [Reserved] is durable
+      identity reservation only. [Child_created] acknowledges the reciprocal
+      durable association. An admitted Run may still be unfinished. *)
+  val create
+    :  original:Receipt_query.t
+    -> child:Session_ref.t
+    -> phase:phase
+    -> (t, Error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Query : sig
+  type t =
+    | Offers of Parent.t
+    | Receipt of Receipt_query.t
+
+  val parent : t -> Parent.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Observation : sig
+  (** No retained receipt does not prove that no effects occurred. *)
+  type t =
+    | Offers of Offer.t list
+    | Receipt of Receipt.t option
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Outcome : sig
+  (** [Rejected] is definitive before an admitted reservation. [Partial] has
+      known durable progress and an exact reconciliation identity. [Uncertain]
+      requires checking the original receipt. An [Admitted] receipt proves Run
+      admission, not that work has completed. *)
+  type t =
+    | Admitted of Receipt.t
+    | Partial of Receipt.t * Error.t
+    | Rejected of Error.t
+    | Uncertain of Error.t
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+```
+
 ## goal
 
 [implementation](../../lib/agent_protocol/goal.ml) · [interface](../../lib/agent_protocol/goal.mli)
@@ -7343,6 +7689,8 @@ module Request : sig
     | Command of Goal_command.t target
     | Start of Start.t target
     | Resume of Goal_resume_request.t target
+    | Input_query of Goal_operator_input.Query.t target
+    | Submit_input of Goal_operator_input.Intent.t target
 
   val command
     :  session:Session_ref.t
@@ -7360,6 +7708,18 @@ module Request : sig
     :  session:Session_ref.t
     -> attachment_id:Id.Attachment.t
     -> Goal_resume_request.t
+    -> (t, Error.t) result
+
+  val input_query
+    :  session:Session_ref.t
+    -> attachment_id:Id.Attachment.t
+    -> Goal_operator_input.Query.t
+    -> (t, Error.t) result
+
+  val submit_input
+    :  session:Session_ref.t
+    -> attachment_id:Id.Attachment.t
+    -> Goal_operator_input.Intent.t
     -> (t, Error.t) result
 
   val session : t -> Session_ref.t
@@ -7453,6 +7813,8 @@ module Result : sig
     | Command of Goal_command_receipt.t
     | Start of Start_result.t
     | Resume of Resume_result.t
+    | Input_query of Goal_operator_input.Observation.t
+    | Submit_input of Goal_operator_input.Outcome.t
 
   val method_name : t -> string
   val payload : t -> Jsonaf.t
@@ -7804,6 +8166,156 @@ val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Error.t) result
 ```
 
+## goal_operator_input
+
+[implementation](../../lib/agent_protocol/goal_operator_input.ml) · [interface](../../lib/agent_protocol/goal_operator_input.mli)
+
+```ocaml
+(** Explicit operator input for the exact durable checkpoint of an existing
+    Goal Run. Every type in this module is data. The host still owns current
+    authorization, source validation, admission and execution. *)
+
+val feature : string
+
+module Selection : sig
+  type t = private
+    { session : Session_ref.t
+    ; goal_id : Id.Goal.t
+    ; run_id : Id.Run.t
+    ; source : Run_source.t
+    ; checkpoint : Id.Moderator_execution.t
+    ; event_sequence : int64
+    ; configuration_revision : int64
+    ; catalog_revision : int64
+    ; goal_revision : int64
+    ; run_revision : int64
+    }
+  [@@deriving equal]
+
+  val create
+    :  session:Session_ref.t
+    -> goal_id:Id.Goal.t
+    -> run_id:Id.Run.t
+    -> source:Run_source.t
+    -> checkpoint:Id.Moderator_execution.t
+    -> event_sequence:int64
+    -> configuration_revision:int64
+    -> catalog_revision:int64
+    -> goal_revision:int64
+    -> run_revision:int64
+    -> (t, Error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Offer : sig
+  type t =
+    { selection : Selection.t
+    ; reason : Goal_text.Reason.t
+    }
+  [@@deriving equal]
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Intent : sig
+  type t = private
+    { selection : Selection.t
+    ; key : Idempotency_key.t
+    ; input : Goal_text.Operator_input.t
+    }
+  [@@deriving equal]
+
+  val create
+    :  selection:Selection.t
+    -> key:Idempotency_key.t
+    -> input:Goal_text.Operator_input.t
+    -> (t, Error.t) result
+
+  (** Stable across new writer attachments. Includes the unmodified input
+      bytes and the exact offered selection. *)
+  val digest : t -> string
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+(** Factual receipt lookup carries the original digest, without transmitting the
+    submitted text again. *)
+module Receipt_query : sig
+  type t = private
+    { selection : Selection.t
+    ; key : Idempotency_key.t
+    ; request_sha256 : string
+    }
+
+  val of_intent : Intent.t -> t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Receipt : sig
+  type t = private
+    { selection : Selection.t
+    ; principal_id : Id.Principal.t
+    ; key : Idempotency_key.t
+    ; request_sha256 : string
+    ; history_id : History.Id.t
+    ; operation_id : Id.Operation.t
+    ; session_revision : int64
+    }
+  [@@deriving equal]
+
+  val create
+    :  intent:Intent.t
+    -> principal_id:Id.Principal.t
+    -> history_id:History.Id.t
+    -> operation_id:Id.Operation.t
+    -> session_revision:int64
+    -> (t, Error.t) result
+
+  val matches_query : t -> Receipt_query.t -> bool
+  val matches_intent : t -> Intent.t -> bool
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Query : sig
+  type t =
+    | Offer of Id.Goal.t
+    | Receipt of Receipt_query.t
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Observation : sig
+  type t =
+    | Offer of Offer.t option
+    | Receipt of Receipt.t option
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+
+module Outcome : sig
+  (** [Admitted] acknowledges canonical input and its operation. It does not
+      report a completed model turn. [Retained] describes historical admission.
+      [Rejected] is a definite refusal before commit. [Uncertain] preserves the
+      original intent for a read-only receipt check. *)
+  type t =
+    | Admitted of Receipt.t
+    | Retained of Receipt.t
+    | Rejected of Error.t
+    | Uncertain of Error.t
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) result
+end
+```
+
 ## goal_projection
 
 [implementation](../../lib/agent_protocol/goal_projection.ml) · [interface](../../lib/agent_protocol/goal_projection.mli)
@@ -8150,6 +8662,9 @@ module Progress : S
 
 (** Nonblank reason or evidence, at most 4 KiB. *)
 module Reason : S
+
+(** Nonblank plain-text operator input, at most 16 KiB. *)
+module Operator_input : S
 ```
 
 ## grant
@@ -8284,6 +8799,7 @@ end
     Entry equality preserves exact JSON payload structure and object field order. *)
 
 type delivery_id = Id.Delivery.t [@@deriving equal, sexp]
+type attachment_id = Id.Attachment.t [@@deriving sexp]
 
 module Id : sig
   type t = History_entry.Id.t [@@deriving compare, equal, hash, sexp]
@@ -8360,11 +8876,33 @@ val validate_entry : entry -> (unit, Error.t) result
 val entry_of_json : Jsonaf.t -> (entry, Error.t) result
 
 module Window_request : sig
+  type anchor =
+    { id : History_entry.Id.t
+    ; content_revision : Content_revision.t
+    ; generation : int
+    }
+  [@@deriving sexp]
+
+  type subscribed_position =
+    | Latest
+    | At of anchor
+    | Older of anchor
+    | Continue of Page.Cursor.t
+  [@@deriving sexp]
+
+  type subscribed =
+    { attachment_id : attachment_id
+    ; budget : History_budget.t
+    ; position : subscribed_position
+    }
+  [@@deriving sexp]
+
   type position =
     | Tail of int
-    | After of Id.t
-    | Before of Id.t
+    | After of History_entry.Id.t
+    | Before of History_entry.Id.t
     | Cursor of Page.Cursor.t
+    | Subscribed of subscribed
   [@@deriving sexp]
 
   type t =
@@ -8373,6 +8911,15 @@ module Window_request : sig
     ; effective : bool
     }
   [@@deriving sexp]
+
+  (** A separately read canonical page. It never changes the live subscription.
+      An exact saved [At] anchor must still have the same generation and content
+      revision. [Older] ends immediately before that verified anchor. *)
+  val subscribed
+    :  attachment_id:attachment_id
+    -> budget:History_budget.t
+    -> position:subscribed_position
+    -> t
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
@@ -8392,6 +8939,27 @@ module Window : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
+```
+
+## history_budget
+
+[implementation](../../lib/agent_protocol/history_budget.ml) · [interface](../../lib/agent_protocol/history_budget.mli)
+
+```ocaml
+(** Opt-in history budget on a subscribed attachment. Bytes count each compact
+    JSON public entry plus one array separator. The host can lower the budget
+    to leave room for the enclosing frame. *)
+val feature : string
+
+type t = private
+  { max_entries : int
+  ; max_bytes : int
+  }
+[@@deriving equal, sexp]
+
+val create : max_entries:int -> max_bytes:int -> (t, Error.t) result
+val to_json : t -> Jsonaf.t
+val of_json : Jsonaf.t -> (t, Error.t) result
 ```
 
 ## history_edit
@@ -8422,6 +8990,15 @@ module Unsupported_target : sig
 end
 
 type t [@@deriving sexp]
+
+(** Original text segments of a canonical plain user input. Annotations, log
+    probabilities, non-text parts and moderator/runtime provenance are ineligible.
+    This inspects the payload only. The host separately checks the selected
+    occurrence, protected prompt prefix, overlays and tool-pair boundaries. *)
+val plain_user_parts
+  :  History_entry.Payload.t
+  -> provenance:History.provenance
+  -> string list option
 
 val create
   :  history_id:History.Id.t
@@ -9249,7 +9826,7 @@ val contents : t -> string
 open! Core
 
 (** Transport-neutral consistency DATA. No type in this module is source,
-    native execution, operator, capture-use or writer authority. No bodies,
+    native execution, operator, capture-use or writer authority. Except for explicit member preview, no bodies,
     host paths, metadata descriptions or unrelated retained captures appear. *)
 module Root_id : sig
   type t [@@deriving equal, sexp_of]
@@ -9314,6 +9891,24 @@ module Capture : sig
   (** Host projects an actual Port.capture result. A wire-decoded instance is
       only a future comparison request; it is never Port.Captured authority. *)
   val create : source:Source_request.t -> capture_id:Chatml_source.Digest.t -> t
+end
+
+(** Explicit, single-member source disclosure. The wire representation binds the
+    UTF-8 bytes to the member digest, with a maximum decoded size of 256 KiB.
+    Contents are omitted from diagnostic sexps. A value carries no authority. *)
+module Preview : sig
+  type t = private
+    { member : Member.t
+    ; capture_id : Chatml_source.Digest.t
+    ; contents : (string[@sexp.opaque])
+    }
+  [@@deriving sexp_of]
+
+  val create
+    :  member:Member.t
+    -> capture_id:Chatml_source.Digest.t
+    -> contents:string
+    -> (t, Protocol_error.t) result
 end
 
 module Action : sig
@@ -9435,6 +10030,18 @@ module Request : sig
     [@@deriving sexp_of]
   end
 
+  module Preview : sig
+    type t =
+      { session_id : Id.Session.t
+      ; attachment_id : Id.Attachment.t
+      ; expected_generation : int
+      ; source : Source_request.t
+      ; capture_id : Chatml_source.Digest.t
+      ; member : Member.t
+      }
+    [@@deriving sexp_of]
+  end
+
   module Activate : sig
     type t =
       { session_id : Id.Session.t
@@ -9470,6 +10077,7 @@ module Request : sig
     | Inspect of Inspect.t
     | Refresh of Refresh.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Activate.t
     | Remove of Remove.t
   [@@deriving sexp_of]
@@ -9499,6 +10107,7 @@ module Result : sig
     | Inspect of View.t
     | Refresh of Discovery.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Receipt.t
     | Remove of Receipt.t
   [@@deriving sexp_of]
@@ -9508,7 +10117,7 @@ module Result : sig
 
   (** Complete result admission is capped at 512 KiB to cover 64 bounded
       1024-byte portable paths even with JSON escaping, plus safe identities.
-      No input bytes or provider fields are included. *)
+      Only Preview contains explicit member bytes; other results contain no bodies. *)
   val of_method_and_result
     :  method_:string
     -> result:Jsonaf.t
@@ -10236,6 +10845,9 @@ type fields
 (** [fields json] returns object fields and rejects duplicate names. *)
 val fields : Jsonaf.t -> (fields, Error.t) result
 
+(** Rejects any decoded field outside [allowed]. Use [required] for mandatory fields. *)
+val check_allowed_fields : fields -> allowed:string list -> (unit, Error.t) result
+
 (** [required fields name] returns required field [name]. *)
 val required : fields -> string -> (Jsonaf.t, Error.t) result
 
@@ -10364,6 +10976,7 @@ module Attach : sig
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =
@@ -10461,6 +11074,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])
@@ -10468,10 +11082,15 @@ type t =
   | Recovery_history of (Recovery_history_page.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.Reply.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.Reply.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.Reply.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Response.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Result.t[@sexp.opaque])
@@ -10480,6 +11099,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary.t
   | Session_inference_observations of Inference_query.Response.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_detach of Mutation_result.t
   | Session_renew_owner of Session.Owner_lease.t * Mutation_result.t
   | Session_start of Session_mutation.t
@@ -10501,6 +11121,8 @@ type t =
   | Session_send_message of Send_message.t
   | Session_runs of Run_query.View.t Page.t
   | Session_run of Run_query.Outcome.t
+  | Session_run_fresh_query of (Fresh_run.Observation.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Outcome.t[@sexp.opaque])
   | Session_pending_inputs of Pending_query.View.t
   | Session_pending_input of Pending_query.Outcome.t
   | Session_cancel_pending_input of Pending_control.Result.t
@@ -10514,6 +11136,7 @@ type t =
   | Session_rebuild of Session_mutation.t
   | Session_upgrade_prompt of Session_mutation.t
   | Session_delete of Delete.t
+  | Session_retained_delete of Session_lifecycle.Result.t
   | Session_restore of Session_lifecycle.Result.t
   | Session_resume of Session_lifecycle.Result.t
   | Permission_list of Permission.t Page.t
@@ -10875,6 +11498,8 @@ type t =
   ; updated_at : Timestamp.t
   }
 [@@deriving sexp]
+
+val is_active : t -> bool
 
 (** [to_json t] encodes an operation summary. *)
 val to_json : t -> Jsonaf.t
@@ -11888,6 +12513,7 @@ module Error : sig
     | Flow_expired
     | Flow_interrupted
     | Challenge_unavailable
+    | Observation_changed
     | Submission_uncertain
     | Network
     | Account_denied
@@ -11908,6 +12534,54 @@ module Login_mode : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
+end
+
+(** Qualified provider status and observed forms of the existing status, login,
+    and logout methods. A feature selection does not authorize any operation. *)
+val observed_feature : string
+
+(** Nonsecret identity of a configured profile binding in one registry incarnation. *)
+module Binding_revision : sig
+  type t [@@deriving equal, sexp]
+
+  val of_string : string -> (t, protocol_error) result
+end
+
+(** A nonsecret credential anchor. An absent binding has neither an epoch nor
+    a revision; a known binding can have an epoch without active credentials.
+    This value conveys no authority. *)
+module Observation : sig
+  type t = private
+    { server_id : Id.Server.t
+    ; profile : Profile_id.t
+    ; binding_revision : Binding_revision.t
+    ; auth_epoch : int64 option
+    ; credential_revision : Revision.t option
+    }
+  [@@deriving sexp]
+
+  val create
+    :  server_id:Id.Server.t
+    -> profile:Profile_id.t
+    -> binding_revision:Binding_revision.t
+    -> auth_epoch:int64 option
+    -> credential_revision:Revision.t option
+    -> (t, protocol_error) result
+
+  val changed_error : protocol_error
+  val is_changed_error : protocol_error -> bool
+end
+
+module Access : sig
+  type t =
+    { binding_revision : Binding_revision.t
+    ; login_modes : Login_mode.t list
+    ; challenge : bool
+    ; cancel : bool
+    ; logout : bool
+    ; select : bool
+    }
+  [@@deriving sexp]
 end
 
 module Flow_ref : sig
@@ -12028,6 +12702,7 @@ module Status_result : sig
     ; last_failure : failure option
     ; auth_epoch : int64 option
     ; credential_revision : Revision.t option
+    ; access : Access.t option
     }
   [@@deriving sexp]
 
@@ -12039,6 +12714,9 @@ module Status_result : sig
     ; selection : Selection_result.t option
     }
   [@@deriving sexp]
+
+  (** Returns an anchor only for a visible row of observed status. *)
+  val observation : t -> profile:Profile_id.t -> Observation.t option
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
@@ -12083,6 +12761,40 @@ module Logout_request : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
+end
+
+(** Explicit negotiated forms share the legacy wire method names and result
+    shapes. Strict legacy decoders reject the observed parameter shape. *)
+module Observed_request : sig
+  type t = private
+    | Status of Status_request.t
+    | Login of
+        { observation : Observation.t
+        ; mode : Login_mode.t
+        ; idempotency_key : Idempotency_key.t
+        }
+    | Logout of
+        { observation : Observation.t
+        ; idempotency_key : Idempotency_key.t
+        }
+  [@@deriving sexp]
+
+  val status : Status_request.t -> t
+
+  val login
+    :  Observation.t
+    -> mode:Login_mode.t
+    -> idempotency_key:Idempotency_key.t
+    -> (t, protocol_error) result
+
+  val logout
+    :  Observation.t
+    -> idempotency_key:Idempotency_key.t
+    -> (t, protocol_error) result
+
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : method_:string -> Jsonaf.t -> (t, protocol_error) result
 end
 
 module Logout_result : sig
@@ -12183,6 +12895,11 @@ type overlay =
 type payload =
   | History_message_deferred of Public_history.t
   | History_appended of Public_history.t list
+  | Bounded_append of
+      { entries : Public_history.t list
+      ; discard_previous : bool
+      ; deferred_entries : Public_history.t list
+      }
   | History_replaced of Public_history.Window.t
   | Moderator_overlay_changed of overlay
   | Shared of Shared_payload.t
@@ -12280,6 +12997,7 @@ type body =
   | Full of History_entry.Payload.t
   | Visible of Visible.t
   | Redacted of Redaction.t
+  | Oversized of { encoded_bytes : int }
 [@@deriving sexp_of]
 
 type t = private
@@ -12290,25 +13008,34 @@ type t = private
   }
 [@@deriving sexp_of]
 
+(** The optional subscriber budget can admit an oversized identity after
+    validating the principal's projected body. *)
 val full
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History_entry.t
   -> provenance:History.provenance
   -> (t, Error.t) result
 
 val visible
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Visible.t
   -> (t, Error.t) result
 
 val redacted
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Redaction.t
   -> (t, Error.t) result
+
+(** Preserves the item identity and provenance while withholding a body
+    whose principal-projected encoding cannot fit the admitted budget. *)
+val oversized : t -> encoded_bytes:int -> (t, Error.t) result
 
 val header : t -> Transcript.Header.t option
 val full_payload : t -> History_entry.Payload.t option
@@ -12367,6 +13094,10 @@ module Attach : sig
     | Current
     | Events of Public_durable_event.t list
     | Snapshot of Public_snapshot.t
+    | Bounded_snapshot of
+        { snapshot : Public_snapshot.t
+        ; budget : History_budget.t
+        }
   [@@deriving sexp_of]
 
   type t =
@@ -12377,6 +13108,8 @@ module Attach : sig
     }
   [@@deriving sexp_of]
 
+  val replay_to_json : replay -> Jsonaf.t
+  val replay_of_json : Jsonaf.t -> (replay, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -12397,6 +13130,7 @@ type t =
   | Private_provider_challenge of Provider_operator.Private_challenge.t
   | Session_get of Public_snapshot.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_create of Create.t
   | Non_history of Non_history.t
 [@@deriving sexp_of]
@@ -12615,6 +13349,83 @@ val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 ```
 
+## recovery_context_facts
+
+[implementation](../../lib/agent_protocol/recovery_context_facts.ml) · [interface](../../lib/agent_protocol/recovery_context_facts.mli)
+
+```ocaml
+(** Bounded facts about the exact current generation of a selected session.
+    These observations confer no authority to read historical contents. *)
+open! Core
+
+val feature : string
+val method_name : string
+val max_envelope_bytes : int
+
+type t = private
+  { session : Session_ref.t
+  ; generation : int
+  }
+
+val create : Session_ref.t -> generation:int -> (t, Protocol_error.t) result
+val to_json : t -> Jsonaf.t
+val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+
+module Target : sig
+  (** Exact last included ordinary canonical message. [excerpt] admits a
+      bounded ordinary text read at the first nonempty text part, if one exists. *)
+  type t = private
+    { citation : Recovery_window.Citation.t
+    ; ordinal : int
+    ; excerpt : Recovery_text_range.t option
+    }
+
+  val create
+    :  Recovery_window.Citation.t
+    -> ordinal:int
+    -> excerpt:Recovery_text_range.t option
+    -> (t, Protocol_error.t) result
+end
+
+module Reply : sig
+  type request := t
+
+  type current =
+    { basis : Recovery_rollover_control.Basis.t
+    ; message_count : int option
+    }
+
+  type previous =
+    { scope : Recovery_window.Scope.t
+    ; expired : bool
+    ; message_count : int option
+    }
+
+  type commit =
+    { receipt : Recovery_rollover_control.Receipt.t
+    ; target : Target.t option
+    }
+
+  type view =
+    | Unavailable
+    | Available of
+        { current : current
+        ; previous : previous option
+        ; commit : commit option
+        }
+
+  type t = private
+    { request : request
+    ; view : view
+    }
+
+  val create : request -> view -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:request -> (unit, Protocol_error.t) result
+end
+```
+
 ## recovery_followup
 
 [implementation](../../lib/agent_protocol/recovery_followup.ml) · [interface](../../lib/agent_protocol/recovery_followup.mli)
@@ -12737,6 +13548,22 @@ open! Core
 val method_name : string
 val feature : string
 
+(** Shared strict encoding budget for the history request, cursor and page. *)
+module Wire : sig
+  val limits
+    :  max_bytes:int
+    -> max_fields:int
+    -> max_nodes:int
+    -> Document_schema.Limits.t
+
+  val measure
+    :  limits:Document_schema.Limits.t
+    -> Jsonaf.t
+    -> (int, Protocol_error.t) result
+
+  val fields : Jsonaf.t -> string list -> (Json_codec.fields, Protocol_error.t) result
+end
+
 type family =
   | Canonical
   | Effective
@@ -12837,6 +13664,176 @@ val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 ```
 
+## recovery_note_delivery_control
+
+[implementation](../../lib/agent_protocol/recovery_note_delivery_control.ml) · [interface](../../lib/agent_protocol/recovery_note_delivery_control.mli)
+
+```ocaml
+(** Explicit private delivery of an exact recovery-note grant. Observe the
+    selected recipient before confirmation. Neither a route nor a receipt
+    grants access to note bytes. *)
+open! Core
+
+val feature : string
+val max_envelope_bytes : int
+val max_received : int
+val max_issued : int
+
+module Share = Recovery_note_share_control
+
+module Recipient : sig
+  type t [@@deriving equal]
+
+  val create
+    :  session:Session_ref.t
+    -> nonce:Id.Session_incarnation.t
+    -> generation:int
+    -> (t, Protocol_error.t) result
+
+  val session : t -> Session_ref.t
+  val generation : t -> int
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Status : sig
+  type t =
+    | Shared
+    | Expired
+    | Revoked
+    | Unavailable
+  [@@deriving equal]
+end
+
+module Issued : sig
+  type t =
+    { reference : Share.Reference.t
+    ; recipient : Session_ref.t
+    ; selection : Share.Selection.t
+    ; expires_at : Timestamp.t
+    ; status : Status.t
+    }
+  [@@deriving equal]
+end
+
+module Received : sig
+  type t =
+    { reference : Share.Reference.t
+    ; expires_at : Timestamp.t
+    }
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Request : sig
+  type create =
+    { source : Share.Source.t
+    ; recipient : Recipient.t
+    ; expected : Share.Basis.t
+    ; selection : Share.Selection.t
+    ; expires_at : Timestamp.t
+    ; key : Idempotency_key.t
+    }
+
+  type t =
+    | Observe_recipient of
+        { source : Share.Source.t
+        ; recipient : Session_lifecycle.Expected.t
+        }
+    | Share_and_deliver of create
+    | List_issued of Share.Source.t
+    | List_received of Share.Source.t
+
+  (** The request's own selected session and current attachment, including for
+      the recipient-side list. This is separate from the target of a share. *)
+  val selected : t -> Share.Source.t
+
+  val methods : string list
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_params : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Response : sig
+  type t =
+    | Observed_recipient of Recipient.t
+    | Delivered of Share.Receipt.t
+    | Issued of Issued.t list
+    | Received of Received.t list
+
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_json : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
+## recovery_note_read
+
+[implementation](../../lib/agent_protocol/recovery_note_read.ml) · [interface](../../lib/agent_protocol/recovery_note_read.mli)
+
+```ocaml
+(** Selected-session reads of the current owned note catalog. Only an explicit
+    read returns text. A reference to a different session is never followed. *)
+module Share = Recovery_note_share_control
+
+val feature : string
+val max_notes : int
+val max_note_bytes : int
+val max_envelope_bytes : int
+
+(** Shared with durable note admission. Preserves UTF-8 bytes and line endings. *)
+val validate_text : string -> (unit, Protocol_error.t) result
+
+module Request : sig
+  type t =
+    | List of Share.Source.t
+    | Read of Share.Source.t * Share.Selection.t
+
+  val source : t -> Share.Source.t
+  val methods : string list
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_params : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Metadata : sig
+  type t = private
+    { selection : Share.Selection.t
+    ; path : Share.Path.t
+    ; byte_length : int
+    }
+
+  val create
+    :  Share.Selection.t
+    -> path:Share.Path.t
+    -> byte_length:int
+    -> (t, Protocol_error.t) result
+end
+
+module Response : sig
+  type t = private
+    | Listed of
+        { catalog_revision : int64
+        ; notes : Metadata.t list
+        }
+    | Contents of
+        { selection : Share.Selection.t
+        ; text : string
+        }
+
+  (** Metadata is unique by ID and in strictly ascending path order. *)
+  val listed : catalog_revision:int64 -> Metadata.t list -> (t, Protocol_error.t) result
+
+  val contents : Share.Selection.t -> string -> (t, Protocol_error.t) result
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_json : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
 ## recovery_note_share_control
 
 [implementation](../../lib/agent_protocol/recovery_note_share_control.ml) · [interface](../../lib/agent_protocol/recovery_note_share_control.mli)
@@ -12853,6 +13850,8 @@ module Path : sig
 
   val of_string : string -> (t, Protocol_error.t) result
   val to_string : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Selection : sig
@@ -12860,14 +13859,17 @@ module Selection : sig
     { id : int64
     ; revision : int64
     }
+  [@@deriving equal]
 
   val create : id:int64 -> revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 (** The opaque route accepted by the selected recipient tool. The route
     carries no grant authority. Disclose it only to the intended recipient. *)
 module Reference : sig
-  type t [@@deriving equal]
+  type t [@@deriving compare, equal]
 
   val create
     :  Session_ref.t
@@ -12894,6 +13896,12 @@ module Source : sig
     -> attachment_id:Id.Attachment.t
     -> expected_generation:int
     -> (t, Protocol_error.t) result
+
+  val names : string list
+  val fields : t -> (string * Jsonaf.t) list
+  val of_fields : Json_codec.fields -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Basis : sig
@@ -12906,6 +13914,9 @@ module Basis : sig
     :  share_revision:int64
     -> catalog_revision:int64
     -> (t, Protocol_error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Request : sig
@@ -12950,6 +13961,8 @@ module Receipt : sig
     }
 
   val create : Reference.t -> share_revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Response : sig
@@ -12964,6 +13977,50 @@ module Response : sig
 
   (** Bind the result to the original request. Retried receipts can describe
       a historical revision even after the current ledger has advanced. *)
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
+## recovery_note_shared_read
+
+[implementation](../../lib/agent_protocol/recovery_note_shared_read.ml) · [interface](../../lib/agent_protocol/recovery_note_shared_read.mli)
+
+```ocaml
+(** Read one intentionally chosen private share of the attached recipient. A
+    reference routes a lookup and does not convey authority or grant access. *)
+module Share = Recovery_note_share_control
+
+val feature : string
+val method_name : string
+val max_request_bytes : int
+val max_reply_bytes : int
+val unavailable : unit -> Protocol_error.t
+
+module Request : sig
+  type t =
+    { recipient : Share.Source.t
+    ; reference : Share.Reference.t
+    }
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Reply : sig
+  type t = private
+    { request : Request.t
+    ; text : string
+    }
+
+  (** Bounded, valid UTF-8 with no NUL. Every byte of the selected note is
+      returned, including line endings and any combining characters. *)
+  val create : Request.t -> string -> (t, Protocol_error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+
+  (** Bind the result to exactly the recipient incarnation, attachment and
+      reference originally admitted by the selected client. *)
   val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
 end
 ```
@@ -13042,6 +14099,7 @@ end
 open! Core
 
 val feature : string
+val checkpoint_feature : string
 val max_envelope_bytes : int
 
 module Basis : sig
@@ -13084,6 +14142,22 @@ module Request : sig
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
+(** Explicitly checkpoint the reviewed canonical cut and roll over without
+    adding note selections. There is no force or archive-only option. *)
+module Checkpoint_request : sig
+  val method_name : string
+
+  type t =
+    { expected : Basis.t
+    ; attachment_id : Id.Attachment.t
+    ; key : Idempotency_key.t
+    }
+
+  val session : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
 module Receipt : sig
   type failure =
     | Basis_changed
@@ -13119,6 +14193,11 @@ module Receipt : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+
+  val validate_checkpoint
+    :  t
+    -> request:Checkpoint_request.t
+    -> (unit, Protocol_error.t) result
 end
 
 module Capacity : sig
@@ -13173,6 +14252,16 @@ module Capacity : sig
 end
 
 module Status : sig
+  (** Only present when the checkpoint feature was negotiated. [Can_checkpoint]
+      permits an attempt at this observation. The explicit action validates the
+      canonical proof and durable publication limits. *)
+  type checkpoint =
+    | Can_checkpoint
+    | Writer_required
+    | Settled_window_required
+    | Durable_checkpoint_unavailable
+  [@@deriving equal, sexp_of]
+
   type actions =
     { rollover : bool
     ; force : bool
@@ -13193,10 +14282,16 @@ module Status : sig
   type t = private
     { session : Session_ref.t
     ; view : view
+    ; checkpoint : checkpoint option
     }
   [@@deriving equal, sexp_of]
 
-  val create : Session_ref.t -> view -> (t, Protocol_error.t) result
+  val create
+    :  ?checkpoint:checkpoint
+    -> Session_ref.t
+    -> view
+    -> (t, Protocol_error.t) result
+
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Inspect.t -> (unit, Protocol_error.t) result
@@ -13351,6 +14446,18 @@ val revision_of_json : Jsonaf.t -> (int64, Protocol_error.t) result
 
 module Features : sig
   val control : string
+
+  (** Negotiates a receipt-unavailable marker on the original command error. *)
+  val acknowledgement : string
+end
+
+module Acknowledgement : sig
+  (** An original response could not be verified or disclosed. No receipt
+      fields or renewed authority are conveyed. Preserve the original intent
+      independently of the error's denial code and retryability. *)
+  val unavailable : Error.t -> Error.t
+
+  val is_unavailable : Error.t -> bool
 end
 
 module Source_basis : sig
@@ -13713,6 +14820,8 @@ module Occurrence_id : sig
     { definition : Definition_id.t
     ; slot : int64
     }
+
+  val equal : t -> t -> bool
 end
 
 module Nominal : sig
@@ -14086,6 +15195,9 @@ module View : sig
     { run : Run.t
     ; result_references : Run_result_reference.t list
     ; pending_action : Run_action.t option
+    ; current_permission : Id.Permission.t option
+      (** Exact current offer associated with this nonterminal Run by the host.
+            Omitted for older peers or absent evidence. This grants no authority. *)
     ; admission_receipt : Run_receipt.t option
     ; terminal_receipt : Run_receipt.t option
     ; session_revision : int64
@@ -14105,6 +15217,7 @@ module View : sig
     -> event_sequence:int64
     -> (t, Error.t) result
 
+  val with_current_permission : t -> Id.Permission.t -> (t, Error.t) result
   val sexp_of_t : t -> Sexplib0.Sexp.t
   val t_of_sexp : Sexplib0.Sexp.t -> t
   val to_json : t -> Jsonaf.t
@@ -14288,6 +15401,25 @@ val headless_request_sha256
 [implementation](../../lib/agent_protocol/run_wake.ml) · [interface](../../lib/agent_protocol/run_wake.mli)
 
 ```ocaml
+(** An explicit authored operator checkpoint. The execution ID is minted by the
+    owning host. It identifies a completed checkpoint, not a live stack frame or
+    an automated producer occurrence. The visible reason is nonblank and bounded
+    by [Goal_text.Reason]. This value conveys no authority to resume work. *)
+module Operator_input : sig
+  type t = private
+    { checkpoint : Id.Moderator_execution.t
+    ; reason : Goal_text.Reason.t
+    }
+  [@@deriving equal]
+
+  val feature : string
+
+  val create
+    :  checkpoint:Id.Moderator_execution.t
+    -> reason:Goal_text.Reason.t
+    -> (t, Error.t) result
+end
+
 (** Exact host-issued delivered occurrence. A whole schedule/subscription ID is
     insufficient: the actor validates source/install/generation and actual owner
     against its bound timer count, job attempt or subscription delivery/epoch. *)
@@ -14309,6 +15441,7 @@ module Occurrence : sig
         ; delivery_id : Id.Delivery.t
         ; creator : Job.launch_owner
         }
+    | Operator_input of Operator_input.t
   [@@deriving equal, sexp]
 
   val to_json : t -> Jsonaf.t
@@ -14322,6 +15455,7 @@ type t = private
   }
 [@@deriving equal, sexp]
 
+val operator_input : t -> Operator_input.t option
 val validate : t -> (unit, Error.t) result
 
 val create
@@ -15056,6 +16190,7 @@ module Attach_request : sig
     ; requested_mode : attachment_mode
     ; subscribe : bool
     ; after_sequence : int64 option
+    ; history_budget : History_budget.t option [@sexp.option]
     ; reclaim_token : string option
     ; idempotency_key : Idempotency_key.t
     }
@@ -15248,15 +16383,25 @@ module Rebuild_request : sig
 end
 
 module Upgrade_prompt_request : sig
+  (** A strict request targets the current catalog revision of the session's
+      installed prompt definition. Negotiate [current_catalog_feature] first. *)
+  val current_catalog_feature : string
+
   type t =
     { session_id : Id.Session.t
     ; attachment_id : Id.Attachment.t
     ; expected_revision : int64
     ; target_revision : Id.Prompt_revision.t
     ; allow_migration : bool
+    ; require_current_catalog : bool
     ; idempotency_key : Idempotency_key.t
     }
   [@@deriving sexp]
+
+  module Moderator_consent : sig
+    val required : Error.t
+    val is_required : Error.t -> bool
+  end
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
@@ -15278,6 +16423,8 @@ module Delete_request : sig
     }
   [@@deriving sexp]
 
+  val policy_to_string : policy -> string
+  val policy_of_json : Jsonaf.t -> (policy, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -15469,6 +16616,13 @@ type t =
   }
 [@@deriving sexp]
 
+(** Bind the original catalog row revisions to the verified server that supplied
+    them. Refreshing the row before building this witness loses the selection. *)
+val lifecycle_expected
+  :  t
+  -> server_id:Id.Server.t
+  -> (Session_lifecycle.Expected.t, Error.t) result
+
 val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Error.t) result
 ```
@@ -15595,6 +16749,91 @@ module Update_request : sig
 end
 ```
 
+## session_configuration_options
+
+[implementation](../../lib/agent_protocol/session_configuration_options.ml) · [interface](../../lib/agent_protocol/session_configuration_options.mli)
+
+```ocaml
+open! Core
+module Error = Protocol_error
+
+val feature : string
+
+module Choice : sig
+  type effort =
+    | No_reasoning
+    | Minimal
+    | Low
+    | Medium
+    | High
+    | Extra_high
+  [@@deriving compare, equal, sexp]
+
+  type t [@@deriving compare, equal, sexp]
+
+  (** An operator-declared model and optional explicit reasoning override.
+      Omitting the override retains the selected settings. An explicit effort
+      writes the complete reasoning setting, including its optional summary. *)
+  val create : model:string -> ?effort:effort -> unit -> (t, Error.t) Result.t
+
+  val model : t -> string
+  val effort_of_string : string -> (effort, Error.t) Result.t
+  val effort : t -> effort option
+  val patch : t -> (Session_configuration.Patch.t, Error.t) Result.t
+
+  (** Preserve the existing optional reasoning summary when materializing a
+      candidate for a specific session. Unknown members cannot be projected. *)
+  val retain_reasoning
+    :  t
+    -> settings:Inference.Request.Setting.t list
+    -> (t, Error.t) Result.t
+end
+
+val maximum_choices : int
+
+module Request : sig
+  type t =
+    { session_id : Id.Session.t
+    ; attachment_id : Id.Attachment.t
+    ; generation : int
+    ; revision : int64
+    }
+  [@@deriving sexp]
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) Result.t
+end
+
+type readiness =
+  | Unknown
+  | Configured
+  | Action_required
+  | Unavailable
+[@@deriving equal, sexp]
+
+type t = private
+  { generation : int
+  ; revision : int64
+  ; choices : Choice.t list option
+  ; readiness : readiness
+  }
+[@@deriving sexp]
+
+(** [None] means the host has no applicable declaration or the attachment
+    cannot edit configuration. [Some []] means none of the declared choices
+    survived current host preparation. [Configured] describes credential
+    metadata only. It does not attest a successful request. *)
+val create
+  :  generation:int
+  -> revision:int64
+  -> choices:Choice.t list option
+  -> readiness:readiness
+  -> (t, Error.t) Result.t
+
+val to_json : t -> Jsonaf.t
+val of_json : Jsonaf.t -> (t, Error.t) Result.t
+```
+
 ## session_lifecycle
 
 [implementation](../../lib/agent_protocol/session_lifecycle.ml) · [interface](../../lib/agent_protocol/session_lifecycle.mli)
@@ -15641,6 +16880,69 @@ module Request : sig
   val create : expected:Expected.t -> idempotency_key:Idempotency_key.t -> t
   val expected : t -> Expected.t
   val idempotency_key : t -> Idempotency_key.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) Result.t
+end
+
+(** A bounded, nonowner attachment to an observed active incarnation. Session
+    revision is a floor. Ordinary content advances within the same lifecycle do
+    not invalidate selection. *)
+module Observed_attach : sig
+  val feature : string
+
+  module Mode : sig
+    type t =
+      | Read_only
+      | Read_write
+    [@@deriving sexp]
+
+    val attachment_mode : t -> Session.attachment_mode
+  end
+
+  type t = private
+    { expected : Expected.t
+    ; mode : Mode.t
+    ; history_budget : History_budget.t
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  val create
+    :  expected:Expected.t
+    -> mode:Mode.t
+    -> history_budget:History_budget.t
+    -> idempotency_key:Idempotency_key.t
+    -> t
+
+  val reference : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
+end
+
+(** An exact, explicit action on a stopped retained session. Both generation
+    and revisions must still match. The host checks authority and archived or
+    explicit-resume eligibility under its lifecycle reservation. *)
+module Retained_delete : sig
+  val feature : string
+  val method_name : string
+
+  type t = private
+    { expected : Expected.t
+    ; policy : Session.Delete_request.policy
+    ; confirmation : string
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  (** [confirmation] must equal the session ID in [expected]. *)
+  val create
+    :  expected:Expected.t
+    -> policy:Session.Delete_request.policy
+    -> confirmation:string
+    -> idempotency_key:Idempotency_key.t
+    -> (t, Protocol_error.t) Result.t
+
+  val reference : t -> Session_ref.t
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Result.t
 end
@@ -15711,6 +17013,11 @@ module Result : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
+
+  (** Validate the original reference/action, canonical position and lifecycle outcome. *)
+  val matches_retained_delete : t -> Retained_delete.t -> bool
+
+  val matches_resume : t -> Request.t -> bool
 end
 
 module Observation : sig
@@ -16048,6 +17355,7 @@ val recovery_note_shares : string
 val recovery_reminders : string
 val recovery_rollover : string
 val recovery_rollover_commit : string
+val recovery_checkpoint_rollover : string
 val recovery_rollover_batch : string
 val recovery_rollover_continuation : string
 val recovery_rollover_hooks : string

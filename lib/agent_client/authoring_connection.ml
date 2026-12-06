@@ -34,6 +34,10 @@ let require_feature t feature =
          ())
 ;;
 
+let is_on_connection t connection =
+  phys_equal t.connection connection && Result.is_ok (require_current t)
+;;
+
 let capabilities t = t.capabilities
 let host t = t.initialization.server_id
 let principal t = t.initialization.principal.id

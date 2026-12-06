@@ -36,6 +36,7 @@ val create
   -> env:Eio_unix.Stdenv.base
   -> store:Agent_store.Session_store.t
   -> origin:Store_origin.t
+  -> existing_only:bool
   -> sources:Project_source_host.t
   -> content_limits:Chatmd_prompt_content.Limits.t option
   -> checkpoint:(unit -> unit)
@@ -51,6 +52,14 @@ module Prepared : sig
   type t
 
   val entries : t -> Agent_session.Prompt_catalog.entry list
+
+  (** Admit the required definitions before publication. An absent, disabled or
+      unavailable definition returns a bounded operator diagnostic. *)
+  val require_ready
+    :  t
+    -> Agent_protocol.Id.Prompt_definition.t list
+    -> (unit, Agent_protocol.Error.t) Result.t
+
   val previous_history : t -> Prompt_catalog_publication.History.t
   val history : t -> Prompt_catalog_publication.History.t
 end

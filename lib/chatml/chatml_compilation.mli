@@ -268,7 +268,8 @@ val analyze_prepared_with_contract_and_policy
   -> (Chatml_semantics.t, Analysis_error.t) Result.t
 
 val analyze_prepared_prefix_with_contract_and_policy
-  :  Chatml_prepared_program.t
+  :  ?configured_member_prefix:bool
+  -> Chatml_prepared_program.t
   -> source:Chatml_source.Id.t
   -> cursor_byte:int
   -> contract:Chatml.Chatml_compiler_contract.t
@@ -278,3 +279,23 @@ val analyze_prepared_prefix_with_contract_and_policy
   -> env:Eio_unix.Stdenv.base
   -> unit
   -> (Chatml_semantics.Prefix.t, Analysis_error.t) Result.t
+
+module Configured_exports_error : sig
+  type t =
+    | Policy of error
+    | Query of Chatml_semantics.Configured_exports.error
+end
+
+(** Run the optional scoped exports check in the same joined compiler worker
+    used by semantic analysis, with the selected host's source/time policy. *)
+val check_configured_exports
+  :  Chatml_semantics.Provisional.t
+  -> Chatml_prepared_program.t
+  -> full_source:Chatml_source.t
+  -> cursor_byte:int
+  -> max_items:int
+  -> contract:Chatml.Chatml_compiler_contract.t
+  -> limits:limits
+  -> max_dependency_depth:int
+  -> env:Eio_unix.Stdenv.base
+  -> (Chatml_semantics.Configured_exports.t, Configured_exports_error.t) Result.t

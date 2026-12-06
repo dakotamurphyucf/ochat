@@ -96,8 +96,9 @@ let%test_unit "prefix parser preserves every checkpoint exception" =
   done
 ;;
 
-let provisional contract input path cursor =
+let provisional ?(configured_member_prefix = false) contract input path cursor =
   A.analyze_prefix
+    ~configured_member_prefix
     input
     ~source:(id path)
     ~cursor_byte:cursor
@@ -326,4 +327,149 @@ let%test_unit "foreign-source metadata rows consume bounded work and cancellatio
   with
   | _ -> failwith "metadata cancellation published facts"
   | exception actual -> assert (phys_equal actual expected)
+;;
+
+let%test_unit "first-use configured exports check only the selected public interface" =
+  let module Exports = A.Configured_exports in
+  let contract = H.contract () in
+  let source ?(preamble = "let marker = 1;; ") ?(nested = false) ?(broken = false) body =
+    let full = preamble ^ body in
+    let interface = "val first : int;; val second : int" in
+    let catalog =
+      "let private_value = 1 / 0;; let first = Helper.value;; let second = 2"
+    in
+    let interface =
+      if nested
+      then interface ^ ";; module Nested : sig val item : int end"
+      else interface
+    in
+    let catalog =
+      if broken
+      then "let first ="
+      else if nested
+      then catalog ^ ";; module Nested = struct let item = 3 end"
+      else catalog
+    in
+    H.input
+      contract
+      ~interfaces:[ "catalog.chatml", interface, [] ]
+      [ ( "entry.chatml"
+        , full
+        , [ "Catalog", "catalog.chatml"; "Other_name", "catalog.chatml" ] )
+      ; "catalog.chatml", catalog, [ "Helper", "helper.chatml" ]
+      ; "helper.chatml", "let value = 3", []
+      ; "unused.chatml", "let broken =", []
+      ]
+  in
+  let check ?(max_items = 8) ?(depth = 16) ?expected_end input =
+    let full_source = H.source input "entry.chatml" in
+    let cursor_byte = S.byte_length full_source in
+    let prefix =
+      match
+        provisional
+          ~configured_member_prefix:true
+          contract
+          input
+          "entry.chatml"
+          cursor_byte
+      with
+      | Ok (Provisional prefix) -> prefix
+      | _ -> failwith "first-use fixture did not produce a checked prefix"
+    in
+    Option.iter expected_end ~f:(fun expected ->
+      [%test_eq: int] (A.Provisional.end_byte prefix) expected);
+    Exports.check
+      prefix
+      input
+      ~full_source
+      ~cursor_byte
+      ~max_items
+      ~contract
+      ~max_dependency_depth:depth
+      ~checkpoint:H.checkpoint
+  in
+  (* No configured module was used by the checked prefix. The selected
+     implementation contains an eager division by zero and a private binding.
+     The only needed dependency supplies the type of the public member. *)
+  let input = source "let main x = Catalog." in
+  (match check input with
+   | Ok (Members { members; types; truncated = false }) ->
+     [%test_eq: string list] (List.map members ~f:fst) [ "first"; "second" ];
+     List.iter members ~f:(fun (_, root) ->
+       match A.Frozen.find types root with
+       | Some Int -> ()
+       | _ -> failwith "expected the actual checked int signature")
+   | _ -> failwith "first-use public exports were unavailable");
+  (match check ~max_items:1 input with
+   | Ok (Members { members = [ ("first", _) ]; truncated = true; _ }) -> ()
+   | _ -> failwith "item bound lost stable truncation");
+  (match check (source "let main x = Other_name.se") with
+   | Ok (Members { members = [ ("second", _) ]; truncated = false; _ }) -> ()
+   | _ -> failwith "alias or exact member prefix lost");
+  (match check (source ~nested:true "let main x = Catalog.Ne") with
+   | Ok (Members { members = [ ("Nested", _) ]; truncated = false; _ }) -> ()
+   | _ -> failwith "uppercase public nested module prefix lost");
+  (match check (source ~broken:true "let main x = Catalog.") with
+   | Ok Unchecked -> ()
+   | _ -> failwith "an admitted module with a failed check was not distinguished");
+  (match check ~depth:1 input with
+   | Error Resource_limit -> ()
+   | _ -> failwith "required dependency exceeded the finite depth");
+  (match
+     check (source "module Catalog = struct let local = 4 end;; let main x = Catalog.")
+   with
+   | Ok Shadowed -> ()
+   | _ -> failwith "complete lexical binding was ignored");
+  (match
+     check
+       (source
+          "module Outer = struct module Catalog = struct let local = 4 end;; let use x = \
+           Catalog.")
+   with
+   | Ok Unavailable -> ()
+   | _ -> failwith "unfinished module scope returned unrelated configured exports");
+  (match check (source "type missing = Catalog.") with
+   | Ok Unavailable -> ()
+   | _ -> failwith "an unfinished type path returned value members");
+  let prefix_of ?preamble ?(configured_member_prefix = false) body =
+    let input = source ?preamble body in
+    let cursor = S.byte_length (H.source input "entry.chatml") in
+    provisional ~configured_member_prefix contract input "entry.chatml" cursor, cursor
+  in
+  (match prefix_of "let main x = Other_name.se" with
+   | Ok (Unavailable (Prefix_rejected _)), _ -> ()
+   | _ -> failwith "ordinary prefix changed for an unnegotiated member fragment");
+  (match prefix_of ~configured_member_prefix:true "let main x = Other_name.second" with
+   | Ok (Provisional prefix), cursor ->
+     [%test_eq: int] (A.Provisional.end_byte prefix) cursor
+   | _ -> failwith "a valid complete prefix was not retained");
+  (match prefix_of ~configured_member_prefix:true "let main x = unknown + Catalog.se" with
+   | Ok (Unavailable (Prefix_rejected _)), _ -> ()
+   | _ -> failwith "a type error away from the member fragment triggered a retry");
+  let check_initial body expected =
+    match check ~expected_end:0 (source ~preamble:"" body) with
+    | Ok (Members { members; truncated = false; _ }) ->
+      [%test_eq: string list] (List.map members ~f:fst) expected
+    | _ -> failwith "selected entry did not acquire its checked empty scope"
+  in
+  check_initial "Catalog." [ "first"; "second" ];
+  check_initial "let answer = Catalog." [ "first"; "second" ];
+  check_initial "(* comment *) let answer = Other_name.se" [ "second" ];
+  (match prefix_of ~preamble:"" "Catalog." with
+   | Ok (Unavailable No_complete_statement), _ -> ()
+   | _ -> failwith "unnegotiated Prefix gained an empty scope");
+  List.iter
+    [ "module Outer = struct module Catalog = struct end;; let x = Catalog."
+    ; "let f x = Catalog."
+    ; "let x = let n = 1 in Catalog."
+    ; "let broken = ;; let x = Catalog."
+    ; "No_such_module."
+    ]
+    ~f:(fun body ->
+      match prefix_of ~preamble:"" ~configured_member_prefix:true body with
+      | Ok (Unavailable No_complete_statement), _ -> ()
+      | _ -> failwithf "uncertain initial scope returned a prefix: %s" body ());
+  match check (source "let main x = Other_name.Sub.") with
+  | Ok Unavailable -> ()
+  | _ -> failwith "nested qualifier was treated as a direct configured alias"
 ;;

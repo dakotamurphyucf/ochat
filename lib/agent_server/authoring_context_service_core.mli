@@ -74,8 +74,12 @@ end
 module Selected_feature : sig
   type t =
     | Core_authoring
+    | Root_recovery
     | Bundle_upload
     | Semantic
+    | Binding_navigation
+    | Authored_type_at
+    | Configured_exports
     | Lexical
     | Assistance
 end

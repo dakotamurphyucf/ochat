@@ -131,11 +131,17 @@ let check_history_query factory entry ~attachment_id ~authenticate ~typed ~obser
   let selected = query "history page fixture" in
   let wire ?cursor action =
     let page = P.Page.Request.create ~limit:1 ?cursor () |> protocol_ok in
-    P.Recovery_history_request.create ~session:(P.Recovery_window.Scope.session scope)
-      ~window:scope ~family:Canonical ~page action |> protocol_ok
+    P.Recovery_history_request.create
+      ~session:(P.Recovery_window.Scope.session scope)
+      ~window:scope
+      ~family:Canonical
+      ~page
+      action
+    |> protocol_ok
   in
   let remote ?cursor term =
-    Agent_client.Recovery_windows.query typed
+    Agent_client.Recovery_windows.query
+      typed
       (wire ?cursor (Search (P.Search_term.create term |> protocol_ok)))
   in
   let remote_first = remote "history page fixture" |> protocol_ok in
@@ -146,16 +152,26 @@ let check_history_query factory entry ~attachment_id ~authenticate ~typed ~obser
   in
   let hit = List.hd_exn remote_first.rows in
   let range citation ~start ~stop =
-    P.Recovery_text_range.create citation ?preparation_revision:hit.preparation_revision
-      ~part:0 ~start ~stop ~max_bytes:7 () |> protocol_ok
+    P.Recovery_text_range.create
+      citation
+      ?preparation_revision:hit.preparation_revision
+      ~part:0
+      ~start
+      ~stop
+      ~max_bytes:7
+      ()
+    |> protocol_ok
   in
   let read = Agent_client.Recovery_windows.read_text typed in
   let stop = String.length first in
   let initial = read (range hit.citation ~start:0 ~stop) |> protocol_ok in
-  require (String.equal initial.text "history" && Option.equal Int.equal initial.next_offset (Some 7))
+  require
+    (String.equal initial.text "history"
+     && Option.equal Int.equal initial.next_offset (Some 7))
     "remote range did not preserve bytes and continuation";
   let last = read (range hit.citation ~start:(stop - 1) ~stop) |> protocol_ok in
-  require (String.equal last.text "0" && Option.is_none last.next_offset)
+  require
+    (String.equal last.text "0" && Option.is_none last.next_offset)
     "remote terminal range did not match the quoted occurrence";
   (match read (range hit.citation ~start:0 ~stop:(stop + 1)) with
    | Error failure when P.Error.equal_code failure.code Invalid_request -> ()
@@ -167,21 +183,35 @@ let check_history_query factory entry ~attachment_id ~authenticate ~typed ~obser
       | Canonical revision -> P.History.Content_revision.succ revision |> protocol_ok
       | Effective _ -> failwith "expected canonical search result"
     in
-    C.create (C.scope hit.citation) ~occurrence:(C.occurrence hit.citation)
-      ~version:(P.Recovery_item_version.canonical revision) |> protocol_ok
+    C.create
+      (C.scope hit.citation)
+      ~occurrence:(C.occurrence hit.citation)
+      ~version:(P.Recovery_item_version.canonical revision)
+    |> protocol_ok
   in
-  require (Result.is_error (read (range stale ~start:0 ~stop))) "stale revision released text";
+  require
+    (Result.is_error (read (range stale ~start:0 ~stop)))
+    "stale revision released text";
   let remote_cursor = Option.value_exn remote_first.next in
   require (String.equal first (match_text remote_first)) "wrong remote search result";
-  (match Http_driver.request_without_history observer (Recovery_history (wire List_items)) with
+  (match
+     Http_driver.request_without_history observer (Recovery_history (wire List_items))
+   with
    | Error failure when P.Error.equal_code failure.code Method_not_found -> ()
    | _ -> failwith "window negotiation granted history query access");
-  (match (Agent_client.Recovery_windows.query typed (wire List_items) |> protocol_ok).rows with
+  (match
+     (Agent_client.Recovery_windows.query typed (wire List_items) |> protocol_ok).rows
+   with
    | [ { projection = Text_parts _; _ } ] -> ()
    | _ -> failwith "list did not return safe part metadata");
-
   let run ?cursor ?on_release ?authorize_view actor query =
-    History.query factory ~access:(Access.operator actor) ?authorize_view ?cursor ?on_release query
+    History.query
+      factory
+      ~access:(Access.operator actor)
+      ?authorize_view
+      ?cursor
+      ?on_release
+      query
   in
   let field json name =
     P.Json_codec.fields json
@@ -228,16 +258,25 @@ let check_history_query factory entry ~attachment_id ~authenticate ~typed ~obser
     match selection, !blocked with
     | Some (A.Recovery_item_text.Canonical actual), Some expected
       when P.Recovery_window.Citation.equal actual expected ->
-      Error (P.Error.create Permission_denied ~message:"item permission revoked" ~retryable:false ())
+      Error
+        (P.Error.create
+           Permission_denied
+           ~message:"item permission revoked"
+           ~retryable:false
+           ())
     | _ -> Ok ()
   in
   let item_release = ref None in
   let guarded =
-    run actor selected ~authorize_view ~on_release:(fun check -> item_release := Some check)
+    run actor selected ~authorize_view ~on_release:(fun check ->
+      item_release := Some check)
     |> protocol_ok
   in
-  let row = P.Json_codec.list Result.return (field guarded "rows") |> protocol_ok |> List.hd_exn in
-  blocked := Some (P.Recovery_window.Citation.of_json (field row "citation") |> protocol_ok);
+  let row =
+    P.Json_codec.list Result.return (field guarded "rows") |> protocol_ok |> List.hd_exn
+  in
+  blocked
+  := Some (P.Recovery_window.Citation.of_json (field row "citation") |> protocol_ok);
   let item_check = Option.value_exn !item_release in
   require (not (item_check ())) "delivery ignored revocation for the selected item";
   expect Permission_denied (run ~authorize_view actor selected);
@@ -250,7 +289,8 @@ let check_history_query factory entry ~attachment_id ~authenticate ~typed ~obser
   ignore (append 2 : string);
   require (check ()) "an ordinary append invalidated released history";
   let remote_next = remote ~cursor:remote_cursor "history page fixture" |> protocol_ok in
-  require (String.equal second (match_text remote_next) && Option.is_none remote_next.next)
+  require
+    (String.equal second (match_text remote_next) && Option.is_none remote_next.next)
     "remote continuation drifted across append";
   let resumed = run ~cursor (authenticate ()) selected |> protocol_ok in
   require
@@ -741,6 +781,7 @@ let run env environment =
               ; requested_mode = Owner_read_write
               ; subscribe = false
               ; after_sequence = None
+              ; history_budget = None
               ; reclaim_token = None
               ; idempotency_key = key "converter-reattach"
               })
@@ -801,7 +842,14 @@ let run env environment =
        && List.length next.items = 1
        && A.Recovery_window_record.equal_state (List.hd_exn next.items).state Open)
       "a new authentication of the same credential must resume after an append";
-    check_history_query factory entry ~attachment_id ~authenticate ~typed ~observer (List.hd_exn next.items).scope;
+    check_history_query
+      factory
+      entry
+      ~attachment_id
+      ~authenticate
+      ~typed
+      ~observer
+      (List.hd_exn next.items).scope;
     Http_driver.shutdown observer;
     let archived = state entry in
     require
@@ -885,8 +933,13 @@ let run env environment =
       |> Option.value_exn
     in
     let query =
-      P.Recovery_history_request.create ~session:owner ~window:scope ~family:Canonical
-        ~page:request.page List_items |> protocol_ok
+      P.Recovery_history_request.create
+        ~session:owner
+        ~window:scope
+        ~family:Canonical
+        ~page:request.page
+        List_items
+      |> protocol_ok
     in
     let range =
       P.Recovery_text_range.create retained ~part:0 ~start:0 ~stop:1 () |> protocol_ok
@@ -916,7 +969,17 @@ let run env environment =
       ]
     in
     List.iter held ~f:(fun output ->
-      require (D.Output.requires_check output) "queued recovery output lost its release guard");
+      require
+        (D.Output.requires_check output)
+        "queued recovery output lost its release guard");
+    let facts_request =
+      P.Recovery_context_facts.create
+        owner
+        ~generation:(P.Recovery_window.Scope.generation scope)
+      |> protocol_ok
+    in
+    let facts = hold (P.Command.Recovery_context_facts facts_request) in
+    require (D.Output.requires_check facts) "context facts lost deferred release custody";
     Actor.expire_recovery_window entry.actor ~actor:proof ~attachment_id ~authorize scope
     |> protocol_ok;
     List.iter held ~f:(fun output ->
@@ -925,6 +988,21 @@ let run env environment =
         when P.Envelope.Request_id.compare id actual = 0
              && P.Error.equal_code failure.code Permission_denied -> ()
       | _ -> failwith "queued response disclosed an expired window");
+    (match D.Output.materialize facts with
+     | Response { outcome = Error { code = Permission_denied; _ }; _ } -> ()
+     | _ -> failwith "deferred context facts disclosed the newly expired predecessor");
+    (match
+       Agent_client.Recovery_windows.context_facts typed facts_request |> protocol_ok
+     with
+     | { view =
+           Available
+             { previous = Some { expired = true; message_count = None; _ }
+             ; commit = Some { target = None; _ }
+             ; _
+             }
+       ; _
+       } -> ()
+     | _ -> failwith "expired predecessor still had a count or a checkpoint target");
     D.close_connection_and_wait dispatcher context |> protocol_ok;
     expect_expired (windows ~cursor (authenticate ()));
     expect_error Expired (read retained ~part:0);

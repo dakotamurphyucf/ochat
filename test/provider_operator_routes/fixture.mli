@@ -25,11 +25,19 @@ end
 
 (** Uses the actual production runtime-host factory and daemon; only the OAuth
     network boundary is scripted. Each route uses its real server/framing. *)
-val with_fixture : ?flow_seconds:int -> route -> (t -> unit) -> unit
+val with_fixture
+  :  ?flow_seconds:int
+  -> ?replacement_account:string
+  -> route
+  -> (t -> unit)
+  -> unit
 
+val initialization : features:string list -> P.Initialize.Request.t
 val connect : t -> role -> Client.t
 val await_poll : t -> unit
 val release_poll : t -> unit
+val hold_next_poll : t -> unit -> unit
+val hold_logout_drain : t -> Private_storage.Lock.t
 val expire_owner : t -> unit
 val expire_flow : t -> unit
 val poll_exits : t -> int

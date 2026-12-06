@@ -69,8 +69,25 @@ internally installed v1 moderator tools wait for approval while the session has
 no model operation. The actor requires a live invocation callback and resolves
 outstanding requests on stop or callback cancellation. Resolution restores the
 remaining permission wait, or the prior execution state when none remain.
+An already approved foreground tool can continue while sibling tools from the
+same turn await their own approvals. Nested tools must share the same parent
+invocation for this rule to apply. Each tool still needs its own authorization.
+A pending operation-wide request continues to block tool effects.
 The `call_id` field remains a request correlation key; an invocation-owned script
 request may use its invocation ID without creating a provider tool-call item.
+
+Within one model response, a tool that can request turn-wide approval waits for
+earlier tool calls to finish. Later calls in the same response wait for that
+tool to finish. For example, when a model requests a shell check followed by a
+ChatML reporting tool, the check can finish and publish its result before the
+reporting tool asks for approval.
+
+For a standalone ChatML tool, an interactive approval uses the permission
+profile’s configured timeout, when present. After outer authorization succeeds,
+the runtime rechecks whether the invocation can still proceed and then starts
+the script’s execution timer. Time spent waiting for a nested tool once the
+script is running counts toward that timer. The enclosing operation can still
+be cancelled during approval or execution.
 
 Native execution carries its invocation identity through a scoped fiber binding
 for shell approval/reviewer adapters. Expired or foreign bindings are rejected;

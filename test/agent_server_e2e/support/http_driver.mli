@@ -68,6 +68,7 @@ val request_without_history
 
 val initialize
   :  ?features:string list
+  -> ?max_inbound_event_bytes:int
   -> t
   -> (Agent_protocol.Initialize.Response.t * response, Agent_protocol.Error.t) result
 

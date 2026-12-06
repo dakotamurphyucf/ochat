@@ -89,6 +89,7 @@ let%expect_test "two checked components stage one scoped action then an explicit
             (fun action ->
               incr stages;
               dynamic.stage action)
+        ; stage_operator_input = dynamic.stage_operator_input
         ; stage_goal_finish = dynamic.stage_goal_finish
         ; rollback = dynamic.rollback
         }

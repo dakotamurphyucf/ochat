@@ -59,7 +59,9 @@ val create
   -> jobs:Developer_script_job_service.t
   -> authorize_for_runtime:
        (Chat_response.Agent_runtime.t option
-        -> Developer_native_permission.Mode.authorizer)
+        -> Agent_protocol.Host_invocation.t
+        -> Chat_response.Tool_capability.binding
+        -> (unit, Agent_protocol.Error.t) result)
   -> prepare_output:
        (Openai.Responses.Tool_output.Output.t
         -> (Jsonaf.t, Agent_protocol.Error.t) result)

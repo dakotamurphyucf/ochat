@@ -552,6 +552,9 @@ val create_recurrence_child
     are committed to the child. Persistence failures remain pending for retry. *)
 val resume_generated_initial_starts : t -> unit
 
+(** Actual host policy shared by update admission and the bounded options read. *)
+val configuration_policy : t -> Agent_session.Configuration_policy.t
+
 (** Reconcile a generated child's acknowledged parent stop and join old work
     before an authorized explicit start. Must run outside runtime-owner locks.
     Current parent policy and linkage are checked before changing child state. *)
@@ -638,6 +641,7 @@ val fold_indexed_retained_states
     and must publish with [Session_registry.add_recovered] or the recovery loader. *)
 val recover_registered_session
   :  t
+  -> ?before_recovery:Session_registry.recovery_admission
   -> Agent_store.Session_index.Entry.t
   -> (Session_registry.Recovered.t, Agent_protocol.Error.t) result
 
@@ -767,15 +771,25 @@ module Recovery_history : sig
     | Range of Agent_protocol.Error.t
   [@@deriving sexp_of]
 
+  val context_facts
+    :  t
+    -> on_release:((unit -> (unit, Agent_protocol.Error.t) result) -> unit)
+    -> authorize:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> Agent_protocol.Recovery_context_facts.t
+    -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
+
   (** Read bounded status from the exact retained owner and supply its
       nonyielding disclosure check for the eventual transport write. *)
   val inspect_rollover
     :  t
     -> on_release:((unit -> (unit, Agent_protocol.Error.t) result) -> unit)
+    -> checkpoint_control:bool
     -> actor:Operator_authorization.t
     -> authorize:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
-    -> authorize_writer:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
-    -> authorize_force:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> authorize_writer:
+         (Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> authorize_force:
+         (Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
     -> Agent_protocol.Recovery_rollover_control.Inspect.t
     -> (Agent_protocol.Recovery_rollover_control.Status.t, Agent_protocol.Error.t) result
 
@@ -942,6 +956,45 @@ end
 (** Source-owned durable sharing on this Factory's actual same-host Store and
     Registry. Existing source visibility/management authority and scoped recipient
     read authority enter through their distinct original access proofs. *)
+module Recovery_note_delivery : sig
+  module W = Agent_protocol.Recovery_note_delivery_control
+
+  type 'a checked =
+    ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
+  val observe
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> Agent_protocol.Session_lifecycle.Expected.t
+    -> W.Recipient.t checked
+
+  val deliver
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> recipient:W.Recipient.t
+    -> key:Agent_protocol.Idempotency_key.t
+    -> Agent_session.Recovery_note_share.create
+    -> Agent_session.Recovery_note_share.Receipt.t checked
+
+  val issued
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Issued.t list checked
+
+  val received
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Received.t list checked
+end
+
 module Recovery_note_shares : sig
   val management_revision
     :  t
@@ -954,7 +1007,9 @@ module Recovery_note_shares : sig
     -> source:Session_registry.entry
     -> access:Agent_session.Recovery_note_access.t
     -> Agent_protocol.Recovery_note_share_control.Path.t option
-    -> (Agent_protocol.Recovery_note_share_control.Metadata.t, Agent_protocol.Error.t) result
+    -> ( Agent_protocol.Recovery_note_share_control.Metadata.t
+         , Agent_protocol.Error.t )
+         result
 
   val check_management_now
     :  t
@@ -994,6 +1049,20 @@ module Recovery_note_shares : sig
          (Agent_session.Session_actor.Recovery_note_shares.disclosure
           -> ('a, Agent_protocol.Error.t) result)
     -> ('a, Agent_protocol.Error.t) result
+
+  (** Prepare one explicit read for a real selected operator attachment. A
+      loaded source uses its live Actor; an indexed source is read under its
+      immutable checked Store Handle without recovering or activating it.
+      Release only by calling the nonyielding closure immediately before output;
+      it checks both original owners, attachment, grant and exact revision. *)
+  val prepare_selected_read
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> Agent_session.Recovery_note_share.Reference.t
+    -> ( unit -> (Recovery_notes.Catalog.Content.t, Agent_protocol.Error.t) result
+         , Agent_protocol.Error.t )
+         result
 
   (** Protected provider input uses the exact still-running recipient operation
       and its live original custody instead of a completed native tool borrow. *)
@@ -1288,6 +1357,37 @@ val preview_recurrence_authored_target
   -> name:string
   -> mode:Agent_protocol.Run.Mode.t
   -> (Agent_session.Recurrence_target.t, Agent_protocol.Error.t) result
+
+(** The configured Factory has the versioned authored runtime available. *)
+val supports_fresh_authored_runs : t -> bool
+
+(** Source offers under the current owned parent writer. Only uses the installed
+    source loan, without constructing a worker or changing either session. *)
+val fresh_run_offers
+  :  t
+  -> Session_registry.entry
+  -> actor:Operator_authorization.t
+  -> parent:Agent_protocol.Fresh_run.Parent.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> owns_writer:(unit -> bool)
+  -> (Agent_protocol.Fresh_run.Offer.t list, Agent_protocol.Error.t) result
+
+(** Publish one durably linked, stopped child from an exact immutable offer.
+    Existing keyed admissions cannot enter this creation path. The returned
+    nonyielding guard applies to the exact same original parent/physical writer
+    through the child's separate actor-owned Run admission. [reserving] marks
+    the instant after validation immediately before the possible ledger write. *)
+val create_fresh_run_child
+  :  t
+  -> Session_registry.entry
+  -> actor:Operator_authorization.t
+  -> intent:Agent_protocol.Fresh_run.Intent.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> owns_writer:(unit -> bool)
+  -> reserving:(unit -> unit)
+  -> ( Session_registry.entry * (unit -> (unit, Agent_protocol.Error.t) result)
+       , Agent_protocol.Error.t )
+       result
 
 (** Prepare exact immutable request/policy/deadline before actual Job scope and
     any cold construction. Uses the same Factory policy as installed executor.

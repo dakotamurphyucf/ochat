@@ -82,8 +82,12 @@ end
 module Selected_feature = struct
   type t =
     | Core_authoring
+    | Root_recovery
     | Bundle_upload
     | Semantic
+    | Binding_navigation
+    | Authored_type_at
+    | Configured_exports
     | Lexical
     | Assistance
 end
@@ -455,20 +459,28 @@ let with_request
       | None -> Error Error.Stale_negotiation
       | Some entry ->
         let%bind () = check_entry t entry in
-        let selected_feature =
+        let selected_features =
           match feature with
-          | Selected_feature.Core_authoring -> P.Authoring.Features.core
-          | Bundle_upload -> P.Authoring.Features.bundle
-          | Semantic -> P.Authoring.Features.semantic
-          | Lexical -> P.Authoring.Features.lexical
-          | Assistance -> P.Authoring.Features.assistance
+          | Selected_feature.Core_authoring -> [ P.Authoring.Features.core ]
+          | Root_recovery ->
+            [ P.Authoring.Features.core; P.Authoring.Features.root_recovery ]
+          | Bundle_upload -> [ P.Authoring.Features.bundle ]
+          | Semantic -> [ P.Authoring.Features.semantic ]
+          | Binding_navigation ->
+            [ P.Authoring.Features.semantic; P.Authoring.Features.binding_navigation ]
+          | Authored_type_at ->
+            [ P.Authoring.Features.semantic; P.Authoring.Features.authored_type_at ]
+          | Configured_exports ->
+            [ P.Authoring.Features.semantic; P.Authoring.Features.configured_exports ]
+          | Lexical -> [ P.Authoring.Features.lexical ]
+          | Assistance -> [ P.Authoring.Features.assistance ]
         in
         if
           not
             (Option.exists entry.negotiation ~f:(fun negotiation ->
-               Connection_context.Authoring_negotiation.selected
-                 negotiation
-                 selected_feature))
+               List.for_all
+                 selected_features
+                 ~f:(Connection_context.Authoring_negotiation.selected negotiation)))
         then Error Error.Unselected_feature
         else Ok (entry, Option.value_exn entry.negotiation))
   in
@@ -926,6 +938,7 @@ let publish_initialize_and_wait t ~connection ~response =
               Connection_context.try_mark_initialized
                 ~version:response.selected_version
                 ~enabled_features:response.enabled_features
+                ~max_event_bytes:response.limits.max_event_bytes
                 connection
             then Ok ()
             else Error Error.Closed

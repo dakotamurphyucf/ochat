@@ -58,6 +58,34 @@ The status and receipt carry no transcript, note contents, checkpoint recipe,
 private provider account, attachment credential, archive location or internal
 operation identifier.
 
+## Checkpoint and roll over explicitly
+
+Negotiate `recovery.checkpoint_rollover` alongside `recovery.rollover_control`.
+The status response then includes `checkpoint` with one of `available`,
+`writer_required`, `settled_window_required` or
+`durable_checkpoint_unavailable`. Supply the current owner attachment to get
+the action hint. An `available` hint means the host can accept an attempt at
+the observed cut. The explicit action validates the canonical proof and
+durable publication limits, and rechecks the exact window, revision and writer
+at admission and publication.
+
+Send the observed `current` as `expected`, the current `attachment_id` and a
+new `idempotency_key` to `session.recovery.checkpoint_and_rollover`.
+The typed client offers `Agent_client.Recovery_windows.checkpoint_and_rollover`.
+The host durably admits the original intent with a bounded proof of the
+canonical cut and no note selections. Admission preserves any earlier authored
+checkpoint for the active window. The committed archive and successor become
+visible together, and a changed cut cannot be substituted for the reviewed
+one. This action works without model capacity configured on a durable host
+that supports recovery. It neither makes a model request nor changes the
+host's automatic rollover policy.
+
+After interruption, reinitialize on the same host with the same principal.
+Inspect the original key or submit the same checkpoint action and exact
+`expected` with the current owner attachment. The key is shared with the
+existing rollover method, so switching methods with the same key reports a
+conflict. This request has no `force` parameter.
+
 ## Submit or reconcile one exact request
 
 Use the `current` field from a fresh available status as `expected`. Send it
@@ -189,3 +217,31 @@ archive-only cut sends a full successor-local input on the same physical
 connection. Ordinary prefix reuse can work within each window. An in-flight
 successor can own a new binding. This checks request construction and actual
 writes, while live provider behavior depends on your configured profile.
+
+## Read current and previous window facts
+
+Negotiate `recovery.context_facts`. Send the exact host-qualified `session`
+and its observed `generation` to `session.recovery.context_facts`. A mounted
+client can call `Agent_client.Recovery_windows.Selected.context_facts` on its
+selected recovery connection. The host requires current session transcript
+access. An unadmitted generation cannot retrieve another generation's facts.
+
+An available result includes the current window with its observed session
+revision and the immediate previous window, when it belongs to the same
+generation. A present `message_count` is the complete currently authorized
+count of canonical user and assistant messages in that window. Derived
+summaries, tool traffic, runtime guidance and withdrawn messages are excluded.
+A count is absent if the window has expired or the host cannot verify its full
+authorized count under the source bounds. An omitted count does not represent
+zero. The result carries no transcript bodies.
+
+The optional `commit` identifies the rollover that published the current
+successor. Its terminal receipt still identifies the committed cut and quality
+after a newer attempt fails. Only a verified checkpoint with an eligible last
+included ordinary message has a `target`. The host verifies the exact archive
+and the checkpoint's canonical digest. Authored checkpoints attest to an
+explicit prefix of that archive. An empty, unavailable, expired or withdrawn
+target is absent. The returned canonical citation and ledger ordinal can
+select the archived occurrence through `session.recovery.query`. If available,
+`excerpt` is an exact bounded `session.recovery.read_text` request for its first
+nonempty text part. Both reads recheck current authority and visibility.
