@@ -1011,7 +1011,7 @@ let implementation_sources =
   ; ( "lib/agent_session/runtime_source_preparation.ml"
     , "fb8d995e3299a8b1de7a36c2f8b3c98e5c9fcb485e0dccad7c6cff979f371187" )
   ; ( "lib/agent_session/standalone_tool_dispatch.ml"
-    , "781368110a55e792fd6204f3505fa432a26b5c7205e708f28a3562561be141d3" )
+    , "d314c8ab7b3debfa3f6aa1da9afc49b2a73d9f141b14b69253093e213f472dd7" )
   ; ( "lib/agent_session/delegated_policy_caller.ml"
     , "9526f697bed7ed5b341465ba0262446ab8c2a3f15b0ee402694a68558dc24ffa" )
   ; ( "lib/agent_session/delegated_policy_caller_custody.ml"
@@ -1171,7 +1171,7 @@ let implementation_sources =
   ; ( "lib/agent_session/instruction_guidance_text.ml"
     , "f479e72bd27d60883647524052eb04770198f07603b2d738633130ece31c4861" )
   ; ( "lib/chat_response/in_memory_stream.ml"
-    , "6911d56454f4d8aae59ca07289f630f10339f3faa4af96d9613c2929d3747e78" )
+    , "6078bfc5beb62e4f7734f0ecfde692afdea564d16dce584b98d273432cfed6ef" )
   ; ( "lib/agent_session/run_job_completion.ml"
     , "4ae5df1edb60c1e12e3538937b3534db42e3aa0550ff35aff0910cdeb68688ec" )
   ; ( "lib/agent_session/run_rollover_work.ml"
