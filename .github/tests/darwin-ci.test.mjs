@@ -190,11 +190,17 @@ test("archive round trip keeps modes and internal aliases and omits scratch stat
   fs.writeFileSync(file, "compiler");
   fs.chmodSync(file, 0o555);
   fs.symlinkSync("compiler", path.join(source, "switch/_opam/bin/ocamlc"));
+  const library = `switch/_opam/lib/${"nested".repeat(12)}/${"library".repeat(10)}`;
+  // Cross a copy chunk and put the two tar end blocks in separate records.
+  const libraryBytes = Buffer.alloc(1024 ** 2 + 17 * 512 + 3, "library");
+  fs.mkdirSync(path.dirname(path.join(source, library)), { recursive: true });
+  fs.writeFileSync(path.join(source, library), libraryBytes);
   execFileSync("python3", [tool, "pack", source, payload]);
   execFileSync("python3", ["-m", "zipfile", "-c", zip, payload]);
   execFileSync("python3", [tool, "hydrate", zip, target]);
   assert.equal(fs.readlinkSync(path.join(target, "switch/_opam/bin/ocamlc")), "compiler");
   assert.equal(fs.statSync(path.join(target, "switch/_opam/bin/compiler")).mode & 0o777, 0o555);
+  assert.equal(fs.readFileSync(path.join(target, library)).equals(libraryBytes), true);
   assert.equal(fs.existsSync(path.join(target, "build")), false);
   // Invalid blobs are authenticated in the transport tests. This separately
   // exercises the extraction boundary before the canonical directory exists.

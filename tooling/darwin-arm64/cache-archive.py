@@ -3,7 +3,6 @@
 import gzip
 import os
 from pathlib import Path, PurePosixPath
-import shutil
 import stat
 import struct
 import sys
@@ -34,17 +33,8 @@ MAX_ENTRIES = 175_000
 MAX_DIRECTORY_BYTES = 4096
 ZIP_END = struct.Struct("<4s4H2LH")
 REGULAR = (tarfile.REGTYPE, tarfile.AREGTYPE)
-
-
-class CacheTarInfo(tarfile.TarInfo):
-    @classmethod
-    def frombuf(cls, buf, encoding, errors):
-        entry = super().frombuf(buf, encoding, errors)
-        # Called on the raw header before tarfile can process extensions that
-        # can allocate their advertised size or reinterpret an entry as sparse.
-        if entry.type not in (*REGULAR, tarfile.DIRTYPE, tarfile.SYMTYPE):
-            raise ValueError("Unexpected cache tar header (extension, sparse or special entry)")
-        return normalize(entry)
+TAR_BLOCK = tarfile.BLOCKSIZE
+TAR_END = bytes(TAR_BLOCK)
 
 
 def validate_zip_directory(source):
@@ -140,20 +130,43 @@ def pack(directory, output):
 
 def extract_tar(stream, staged, entries):
     size = 0
-    with tarfile.open(fileobj=stream, mode="r|", tarinfo=CacheTarInfo) as archive:
-        for entry in archive:
-            size += entry.size
-            if len(entries) >= MAX_ENTRIES or size > MAX_BYTES or entry.name in entries:
-                raise ValueError("Duplicate or oversized cache inventory")
-            target = staged / entry.name
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            entries[entry.name] = entry
-            if entry.isdir():
-                target.mkdir(exist_ok=True, mode=0o700)
-            elif entry.type in REGULAR:
-                with archive.extractfile(entry) as source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output)
-                target.chmod(entry.mode)
+    while True:
+        # Decode one header without letting the tarfile iterator follow
+        # extension headers. Validate paths and sizes before staging any entry.
+        header = stream.read(TAR_BLOCK)
+        if header == TAR_END:
+            # The second zero block and record padding end the USTAR stream.
+            # Reading to EOF within this bound also verifies the gzip trailer.
+            tail = stream.read(tarfile.RECORDSIZE + 1)
+            if (not TAR_BLOCK <= len(tail) <= tarfile.RECORDSIZE
+                    or len(tail) % TAR_BLOCK or any(tail)):
+                raise ValueError("Invalid cache tar terminator")
+            return
+        entry = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+        if entry.type not in (*REGULAR, tarfile.DIRTYPE, tarfile.SYMTYPE):
+            raise ValueError("Unexpected cache tar header (extension, sparse or special entry)")
+        normalize(entry)
+        size += entry.size
+        if len(entries) >= MAX_ENTRIES or size > MAX_BYTES or entry.name in entries:
+            raise ValueError("Duplicate or oversized cache inventory")
+        target = staged / entry.name
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        entries[entry.name] = entry
+        if entry.isdir():
+            target.mkdir(exist_ok=True, mode=0o700)
+        elif entry.type in REGULAR:
+            with target.open("xb") as output:
+                remaining = entry.size
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024**2))
+                    if not chunk:
+                        raise ValueError("Truncated cache tar entry")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            target.chmod(entry.mode)
+        padding = -entry.size % TAR_BLOCK
+        if len(stream.read(padding)) != padding:
+            raise ValueError("Truncated cache tar padding")
 
 
 def hydrate(payload, directory):
