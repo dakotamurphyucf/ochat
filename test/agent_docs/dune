@@ -40,6 +40,7 @@
   ../../desktop/pins.json
   ../../desktop/qualification.py
   ../../desktop/acceptance/studio_completion_lease.py
+  ../../desktop/acceptance/studio_sensitive_input.py
   ../../desktop/controller/session_controller.mli
   ../../desktop/controller/session_runtime.mli
   ../../desktop/studio/trace_service.mli
