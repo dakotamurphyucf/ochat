@@ -126,6 +126,34 @@ let create
         Chat_response.Runtime_request_scope.collect (fun () ->
           let invoke = capabilities.with_invocation ~invocation in
           invoke (fun ~dispatched ~capabilities:invocation_capabilities ->
+            let check_halted () =
+              checked
+                (fail "invocation.session_ended" "The session has ended.")
+                (fun () -> if is_halted () then Error () else Ok ())
+            in
+            let preflight _ =
+              let open Result.Let_syntax in
+              Eio.Fiber.check ();
+              let%bind () =
+                checked
+                  (fail "invocation.invalid_input" "The tool arguments are invalid.")
+                  (fun () ->
+                     validate prepared ~kind:request.kind ~payload:request.payload)
+              in
+              let%bind () = check_halted () in
+              let%bind () =
+                checked
+                  (fail
+                     "invocation.permission_denied"
+                     "Tool execution was not authorized.")
+                  (fun () ->
+                     let%bind () = admit request in
+                     authorize ();
+                     revalidate request)
+              in
+              Eio.Fiber.check ();
+              check_halted ()
+            in
             let execute control =
               Script_tool_calls.with_job_scope
                 script_tools
@@ -135,29 +163,6 @@ let create
                 (fun jobs ->
                    let open Result.Let_syntax in
                    let start_effects = ref [] in
-                   let%bind () =
-                     checked
-                       (fail "invocation.invalid_input" "The tool arguments are invalid.")
-                       (fun () ->
-                          validate prepared ~kind:request.kind ~payload:request.payload)
-                   in
-                   let check_halted () =
-                     checked
-                       (fail "invocation.session_ended" "The session has ended.")
-                       (fun () -> if is_halted () then Error () else Ok ())
-                   in
-                   let%bind () = check_halted () in
-                   let%bind () =
-                     checked
-                       (fail
-                          "invocation.permission_denied"
-                          "Tool execution was not authorized.")
-                       (fun () ->
-                          let%bind () = admit request in
-                          authorize ();
-                          revalidate request)
-                   in
-                   let%bind () = check_halted () in
                    let%bind scope =
                      checked
                        (fail
@@ -285,6 +290,26 @@ let create
                    in
                    outcome)
             in
+            let with_control ~policy f =
+              Chatml_execution.with_control ~policy ~env f
+              |> Result.map_error ~f:(fun error -> fail error.code error.message)
+              |> Result.join
+            in
+            let execute_authorized () =
+              let open Result.Let_syntax in
+              let limits = execution_limits prepared in
+              let%bind () =
+                if Chatml_execution.valid_limits limits
+                then Ok ()
+                else
+                  Error
+                    (fail "chatml.invalid_limits" "unsupported execution resource limits")
+              in
+              (* Admission inherits ancestor budgets. The local budget starts only
+                 after the outer approval and live revalidation succeed. *)
+              let%bind () = with_control ~policy:Unrestricted preflight in
+              with_control ~policy:(Bounded limits) execute
+            in
             match
               Stream_invocation.rejection_outcome
                 (Stream_invocation.preparation request.rejection)
@@ -292,14 +317,7 @@ let create
             | Some outcome -> Ok outcome
             | None ->
               Ok
-                (match
-                   Chatml_execution.with_control
-                     ~policy:(Bounded (execution_limits prepared))
-                     ~env
-                     execute
-                   |> Result.map_error ~f:(fun error -> fail error.code error.message)
-                   |> Result.join
-                 with
+                (match execute_authorized () with
                  | Ok outcome | Error outcome -> outcome))
           |> require)
       in
