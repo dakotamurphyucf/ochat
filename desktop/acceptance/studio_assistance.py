@@ -231,6 +231,16 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     def expect_editor_focus():
         wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE), "native editor focus", child)
 
+    def completion_caret_ready():
+        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
+            if not node or mac.text(node, "AXValue") != PREFIX:
+                return False
+            try:
+                collapsed = selection.read(node) == [start, 0]
+            except AssertionError:
+                return False
+            return collapsed and session.verify_focus(mac, node)
+
     def raw_editor_state():
         with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
             if not node or mac.text(node, "AXValue") != APPROXIMATE:
@@ -248,7 +258,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     start = utf16(ENTRY[:ENTRY.index("normalize")])
     caret(start, len("normalize"))
     panel_key(mac, studio.BACKSPACE)
-    expect_editor(PREFIX)
+    wait(completion_caret_ready, "focused source caret after removing the configured member", child)
     panel_key(mac, studio.SPACE, CONTROL)
     wait(lambda: belongs("Completions") and belongs("normalize"),
          "first-use configured member completions", child)
