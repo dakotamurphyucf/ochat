@@ -82,11 +82,12 @@ tool to finish. For example, when a model requests a shell check followed by a
 ChatML reporting tool, the check can finish and publish its result before the
 reporting tool asks for approval.
 
-For a standalone ChatML tool, the outer approval follows the permission
-profile’s timeout. After approval, the runtime rechecks whether the invocation
-can still proceed and then starts the script’s execution timer. Time spent
-waiting for a nested tool once the script is running counts toward that timer.
-The enclosing operation can still be cancelled while either timer is active.
+For a standalone ChatML tool, an interactive approval uses the permission
+profile’s configured timeout, when present. After outer authorization succeeds,
+the runtime rechecks whether the invocation can still proceed and then starts
+the script’s execution timer. Time spent waiting for a nested tool once the
+script is running counts toward that timer. The enclosing operation can still
+be cancelled during approval or execution.
 
 Native execution carries its invocation identity through a scoped fiber binding
 for shell approval/reviewer adapters. Expired or foreign bindings are rejected;
