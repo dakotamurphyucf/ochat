@@ -65,9 +65,11 @@
   desktop_workspace_switch
   desktop_workspace_switch_view)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (foreign_stubs (language c) (names provider_browser_stubs))
+ (foreign_stubs (language c) (names provider_browser_stubs library_display_preferences_stubs))
  (libraries
   core
+  core_kernel.caml_unix
+  cstruct
   eio
   eio.unix
   gpuio

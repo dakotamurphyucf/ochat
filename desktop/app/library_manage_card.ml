@@ -44,12 +44,12 @@ let heading resources token tone title =
     [ icon resources token 16. tone; Theme.text ~size:14. ~weight:650 title ]
 ;;
 
-let button resources ~compact ~enabled ~token ~label ~on_press =
+let button ~appearance resources ~compact ~enabled ~token ~label ~on_press =
   View.button_with_content
     ~key:(key label)
     ~accessible_name:label
     ~disabled:(not enabled)
-    ~style:(Theme.button_style ~kind:Default ~compact)
+    ~style:(Library_appearance.button_style appearance ~kind:Default ~compact)
     ~on_click:on_press
     (View.row
        ~style:(style [ Align_items Center; Gap (px 6.) ])

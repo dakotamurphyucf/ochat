@@ -11,12 +11,18 @@ val emblem
   -> tone:int
   -> 'action Gpuio.View.t
 
-val selection_style : selected:bool -> tone:int -> Gpuio.Style.t
+val selection_style
+  :  appearance:Ochat_desktop_ui.Library_appearance.t
+  -> selected:bool
+  -> tone:int
+  -> Gpuio.Style.t
+
 val heading : float -> string -> 'action Gpuio.View.t
 val paragraph : string -> 'action Gpuio.View.t
 
 val button
-  :  ?disabled:bool
+  :  ?appearance:Ochat_desktop_ui.Library_appearance.t
+  -> ?disabled:bool
   -> ?kind:Ochat_desktop_ui.Desktop_theme.button_kind
   -> label:string
   -> (unit -> 'action)

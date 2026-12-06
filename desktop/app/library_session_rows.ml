@@ -15,7 +15,6 @@ let solid color = Style.Property.Background (Background.solid color)
 let rgb = Color.rgb_exn
 let heading = Library_style.heading
 let paragraph = Library_style.paragraph
-let button = Library_style.button
 
 let status (row : P.Session_catalog.t) ~activity =
   if row.archived
@@ -45,7 +44,7 @@ let fixed_column ~minimum child =
   View.row ~style:(style [ Basis (pct 15.); Min_width (px minimum); Shrink 0. ]) [ child ]
 ;;
 
-let table_header () =
+let table_header ~appearance =
   let header label = Theme.text ~size:12. ~weight:600 ~tone:Secondary label in
   View.row
     ~style:
@@ -56,6 +55,8 @@ let table_header () =
          ; Gap (px 11.)
          ; Align_items Center
          ; Radius 6.
+         ; Border_color (Library_appearance.line appearance ~normal:(rgb 0x1c1e27))
+         ; Border_bottom_width (if appearance.increase_contrast then 1. else 0.)
          ; solid (rgb 0x1c1e27)
          ])
     [ View.row ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ header "Session" ]
@@ -67,6 +68,7 @@ let table_header () =
 
 let session_row
       ?qualified_key
+      ~appearance
       ~activity
       ~metadata
       ~compact
@@ -159,7 +161,7 @@ let session_row
         Style.with_state_exn
           style
           Focused
-          [ solid (rgb 0x22232e); Border_color Theme.focus ]
+          [ solid (rgb 0x22232e); Border_color (Library_appearance.focus appearance) ]
       in
       View.button_with_content
         ~key:(key ("open-session-" ^ id))
@@ -172,7 +174,7 @@ let session_row
   in
   let menu_style =
     Style.merge
-      [ Theme.button_style ~kind:Quiet ~compact:false
+      [ Library_appearance.button_style appearance ~kind:Quiet ~compact:false
       ; style [ Width (px 34.); Height (px 34.); Shrink 0.; Padding (px 0.) ]
       ]
   in
@@ -241,7 +243,7 @@ let session_row
          ; Padding_left (px 9.)
          ; Padding_right (px 9.)
          ; Border_top_width 1.
-         ; Border_color Theme.line
+         ; Border_color (Library_appearance.line appearance ~normal:Theme.line)
          ; Align_items Center
          ])
     (details @ [ controls ])
@@ -249,12 +251,14 @@ let session_row
 
 let permission_request
       t
+      ~appearance
       ~authority
       ~resources
       ~host_name
       ~open_session
       (state : Browser.presentation)
   =
+  let button = Library_style.button ~appearance in
   match state.filter, state.results, open_session, state.sessions with
   | Browser.All, Sessions_page, Some open_session, Pages.Ready page ->
     let waiting =
@@ -284,7 +288,10 @@ let permission_request
                  ; Radius 12.
                  ; Border_width 1.
                  ; Border_color (rgb 0x5e485b)
-                 ; Background (Theme.gradient ~angle:110. 0x34273a 0x292539)
+                 ; Background
+                     (Library_appearance.request
+                        appearance
+                        (Theme.gradient ~angle:110. 0x34273a 0x292539))
                  ])
             [ View.row
                 ~style:

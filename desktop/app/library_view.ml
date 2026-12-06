@@ -14,7 +14,6 @@ let solid color = Style.Property.Background (Background.solid color)
 let rgb = Color.rgb_exn
 let heading = Library_style.heading
 let paragraph = Library_style.paragraph
-let button = Library_style.button
 
 let page_items = function
   | Pages.Ready page | Loading (Some page) | Failed { last_authorized = Some page; _ } ->
@@ -40,7 +39,7 @@ let page_feedback ~empty state =
   | Pages.Ready _ -> []
 ;;
 
-let filters t active ~tone ~compact =
+let filters t ~appearance active ~tone ~compact =
   let blend = Library_style.blend in
   [ Browser.All, "All"
   ; Running, "Running"
@@ -49,6 +48,7 @@ let filters t active ~tone ~compact =
   ]
   |> List.map ~f:(fun (filter, label) ->
     let selected = Browser.equal_filter active filter in
+    let contrast = appearance.Library_appearance.increase_contrast in
     let normal =
       style
         ([ Style.Property.Min_height (px (if compact then 38. else 34.))
@@ -59,14 +59,22 @@ let filters t active ~tone ~compact =
          ; Font_size 12.
          ; Font_weight 650
          ; Foreground (Theme.color (if selected then Primary else Secondary))
-         ; Border_width 0.
+         ; Border_width (if selected && contrast then 1. else 0.)
          ; solid (rgb (if selected then blend 0x161721 tone 12 else 0x161721))
          ]
-         @ if selected then [ Border_bottom_width 2.; Border_color (rgb tone) ] else [])
+         @
+         if not selected
+         then []
+         else if contrast
+         then [ Border_color (rgb tone) ]
+         else [ Border_bottom_width 2.; Border_color (rgb tone) ])
       |> fun style ->
       Style.with_state_exn style Hovered [ solid (rgb 0x2d3040) ]
       |> fun style ->
-      Style.with_state_exn style Focused [ Border_width 1.; Border_color Theme.focus ]
+      Style.with_state_exn
+        style
+        Focused
+        [ Border_width 1.; Border_color (Library_appearance.focus appearance) ]
     in
     View.button
       ~key:(key ("session-filter-" ^ label))
@@ -84,19 +92,21 @@ let filters t active ~tone ~compact =
     else control)
 ;;
 
-let paging t (state : Browser.presentation) =
+let paging t ~appearance (state : Browser.presentation) =
   View.row
     ~style:(style [ Align_items Center; Justify_content Space_between; Gap (px 7.) ])
-    [ button
+    [ Library_style.button
+        ~appearance
         ~disabled:(not (state.restart || state.previous))
         ~label:(if state.restart then "First" else "Previous")
         (fun () -> Browser.move t (if state.restart then First else Previous))
     ; paragraph ("Page " ^ Int.to_string state.page_number)
-    ; button ~disabled:(not state.next) ~label:"Next" (fun () -> Browser.move t Next)
+    ; Library_style.button ~appearance ~disabled:(not state.next) ~label:"Next" (fun () ->
+        Browser.move t Next)
     ]
 ;;
 
-let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
+let collection_cover ~appearance ~resources ~layout ~name ~host_name ~tone ~manage =
   let blend = Library_style.blend in
   let width = Workbench.Layout.width layout in
   let compact = Workbench.Layout.compact layout in
@@ -125,7 +135,7 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
     Option.map manage ~f:(fun on_click ->
       let button_style =
         Style.merge
-          [ Theme.button_style ~kind:Default ~compact
+          [ Library_appearance.button_style appearance ~kind:Default ~compact
           ; style
               [ Min_height (px 34.)
               ; Padding_left (px 10.)
@@ -167,6 +177,7 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
   in
   let body =
     View.row
+      ~key:(key "collection-cover-body")
       ~style:
         (style
            [ Grow 1.
@@ -179,19 +190,22 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
   let size = if compact then 14. else 26. in
   let layout = if compact then View.column else View.row in
   let artwork =
-    let height, width = if compact then 125., 200. else 200., 320. in
-    Resources.collection_layers
-      resources
-      ~style:
-        (style
-           [ Position Absolute
-           ; Top (px (-16.))
-           ; Right (pct (if compact then -3. else 1.))
-           ; Width (px width)
-           ; Height (px height)
-           ; Pointer_events false
-           ; Foreground (rgb tone)
-           ])
+    if Library_appearance.flat appearance
+    then None
+    else (
+      let height, width = if compact then 125., 200. else 200., 320. in
+      Resources.collection_layers
+        resources
+        ~style:
+          (style
+             [ Position Absolute
+             ; Top (px (-16.))
+             ; Right (pct (if compact then -3. else 1.))
+             ; Width (px width)
+             ; Height (px height)
+             ; Pointer_events false
+             ; Foreground (rgb tone)
+             ]))
   in
   layout
     ~style:
@@ -203,15 +217,26 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
          ; Padding (px size)
          ; Radius 14.
          ; Border_width 1.
-         ; Border_color (rgb (blend 0x343645 tone 26))
-         ; Background (Theme.gradient ~angle:108. (blend 0x24242e tone 15) 0x1b1b24)
+         ; Border_color
+             (Library_appearance.contrast
+                appearance
+                ~normal:(rgb (blend 0x343645 tone 26))
+                (rgb tone))
+         ; Background
+             (Library_appearance.panel
+                appearance
+                (Theme.gradient ~angle:108. (blend 0x24242e tone 15) 0x1b1b24))
          ; Align_items (if compact then Start else Center)
          ])
-    (Option.to_list artwork @ [ body ] @ if compact then [] else Option.to_list button)
+    (List.map (Option.to_list artwork) ~f:(fun image ->
+       View.with_key image (key "collection-cover-art"))
+     @ [ body ]
+     @ if compact then [] else Option.to_list button)
 ;;
 
 let render
       t
+      ~appearance
       ~resources
       ~layout
       ~host_name
@@ -227,6 +252,7 @@ let render
     if not (Library_service.Scope.is_current authority)
     then
       Session_library.render_body
+        ~appearance
         ~resources
         ~layout
         ~workspace:None
@@ -239,7 +265,12 @@ let render
         let status =
           View.row
             ~style:(style [ Grow 1.; Gap (px 4.); Wrap Wrap ])
-            (filters t state.filter ~tone:(Library_style.tone state.group) ~compact)
+            (filters
+               t
+               ~appearance
+               state.filter
+               ~tone:(Library_style.tone state.group)
+               ~compact)
         in
         let scope =
           View.row
@@ -261,6 +292,7 @@ let render
         let session_rows =
           List.map (page_items state.sessions) ~f:(fun (row : P.Session_catalog.t) ->
             Library_session_rows.session_row
+              ~appearance
               ~activity:(Library_service.Catalog_activity.for_scope authority row.session)
               ~metadata:(Library_labels.session state)
               ~compact
@@ -284,7 +316,7 @@ let render
             state.sessions
           @ (if compact || List.is_empty session_rows
              then []
-             else [ Library_session_rows.table_header () ])
+             else [ Library_session_rows.table_header ~appearance ])
           @ session_rows
         | Browser.Search_page ->
           let restart_names =
@@ -303,7 +335,8 @@ let render
              then
                [ View.row
                    ~style:(style [ Gap (px 7.); Wrap Wrap ])
-                   [ button
+                   [ Library_style.button
+                       ~appearance
                        ~disabled:(not (restart_names || state.name_previous))
                        ~label:
                          (if restart_names
@@ -311,7 +344,8 @@ let render
                           else "Previous session names")
                        (fun () ->
                           Browser.move_names t (if restart_names then First else Previous))
-                   ; button
+                   ; Library_style.button
+                       ~appearance
                        ~disabled:(not state.name_next)
                        ~label:"More session names"
                        (fun () -> Browser.move_names t Next)
@@ -325,7 +359,9 @@ let render
                  then "No matches on this page. Continue searching."
                  else "No matches on this page.")
               state.hits
-          @ List.map (page_items state.hits) ~f:(Library_search_results.hit_row t)
+          @ List.map
+              (page_items state.hits)
+              ~f:(Library_search_results.hit_row t ~appearance)
       in
       let workspace =
         match state.workspace with
@@ -345,6 +381,7 @@ let render
       let featured =
         Library_session_rows.permission_request
           t
+          ~appearance
           ~authority
           ~resources
           ~host_name
@@ -376,7 +413,11 @@ let render
               [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ()
               ; heading 20. "Start your first session"
               ; paragraph "Choose an agent definition and the host that will run it."
-              ; button ~kind:Primary_button ~label:"Choose an agent" start
+              ; Library_style.button
+                  ~appearance
+                  ~kind:Primary_button
+                  ~label:"Choose an agent"
+                  start
               ]
           ]
         | _ -> []
@@ -387,8 +428,11 @@ let render
           then
             if Library_organizer.can_show_request organizer
             then
-              [ button ~kind:Quiet ~label:"Check original Organizer request" (fun () ->
-                  Library_organizer.show_request organizer)
+              [ Library_style.button
+                  ~appearance
+                  ~kind:Quiet
+                  ~label:"Check original Organizer request"
+                  (fun () -> Library_organizer.show_request organizer)
               ]
             else
               [ paragraph
@@ -427,7 +471,7 @@ let render
           match state.group, organize with
           | Browser.Collection _, _ | _, None -> []
           | (Sessions | Project _), Some organizer ->
-            [ button ~kind:Quiet ~label:"Organize" (fun () ->
+            [ Library_style.button ~appearance ~kind:Quiet ~label:"Organize" (fun () ->
                 Library_organizer.activate organizer ~authority (Organize (Project, None)))
             ]
         in
@@ -449,13 +493,16 @@ let render
                   true
                 | _ -> false
               then
-                [ button ~kind:Quiet ~label:"Start this query again" (fun () ->
-                    Browser.move t First)
+                [ Library_style.button
+                    ~appearance
+                    ~kind:Quiet
+                    ~label:"Start this query again"
+                    (fun () -> Browser.move t First)
                 ]
               else [])
            @
            if state.page_number > 1 || state.next || state.restart
-           then [ paging t state ]
+           then [ paging t ~appearance state ]
            else [])
       in
       let open_at =
@@ -464,7 +511,7 @@ let render
       let context =
         List.map
           (Option.to_list state.context)
-          ~f:(Library_search_results.context_view t ~open_at)
+          ~f:(Library_search_results.context_view t ~appearance ~open_at)
       in
       let collection =
         match state.group with
@@ -481,6 +528,7 @@ let render
           in
           Some
             (collection_cover
+               ~appearance
                ~resources
                ~layout
                ~name:state.group_title
@@ -490,6 +538,7 @@ let render
         | _ -> None
       in
       Session_library.render_body
+        ~appearance
         ~resources
         ~layout
         ~workspace
@@ -499,7 +548,7 @@ let render
         (Option.to_list featured @ empty_workspace @ [ section ] @ context)))
 ;;
 
-let sidebar t ~resources ~organize =
+let sidebar t ~appearance ~resources ~organize =
   Option.map2
     (Option.filter (Browser.authority t) ~f:Library_service.Scope.is_current)
     (Browser.view t)
@@ -517,7 +566,7 @@ let sidebar t ~resources ~organize =
         let control =
           View.button_with_content
             ~accessible_name:label
-            ~style:(Library_style.selection_style ~selected ~tone)
+            ~style:(Library_style.selection_style ~appearance ~selected ~tone)
             ~on_click:(fun () ->
               leave_drawer (Browser.group t ~authority group ~title:label))
             (View.row
@@ -552,7 +601,7 @@ let sidebar t ~resources ~organize =
         List.filter_map (page_items state.workspaces) ~f:(fun offered ->
           Option.map (Library_service.Offered.row offered) ~f:(fun row ->
             let label = Library_labels.workspace_name ~legacy:state.legacy_labels row in
-            button ~kind:Quiet ~label (fun () ->
+            Library_style.button ~appearance ~kind:Quiet ~label (fun () ->
               leave_drawer (Browser.workspace t ~authority (Some (row.id, label))))))
       in
       let group kind label rows move =
@@ -565,20 +614,25 @@ let sidebar t ~resources ~organize =
             | Browser.Workspaces -> None
           in
           Option.map2 organize action ~f:(fun organizer (action, name) ->
-            button ~kind:Quiet ~label:name (fun () ->
+            Library_style.button ~appearance ~kind:Quiet ~label:name (fun () ->
               leave_drawer
                 (Library_organizer.activate organizer ~authority (Create_group action))))
         in
         let page =
           if restart || before || after
           then
-            [ button
+            [ Library_style.button
+                ~appearance
                 ~kind:Quiet
                 ~disabled:(not (restart || before))
                 ~label:((if restart then "First " else "Previous ") ^ label)
                 (fun () -> move (if restart then Library_pages.First else Previous))
-            ; button ~kind:Quiet ~disabled:(not after) ~label:("More " ^ label) (fun () ->
-                move Library_pages.Next)
+            ; Library_style.button
+                ~appearance
+                ~kind:Quiet
+                ~disabled:(not after)
+                ~label:("More " ^ label)
+                (fun () -> move Library_pages.Next)
             ]
           else []
         in
@@ -592,7 +646,7 @@ let sidebar t ~resources ~organize =
          @ group Projects "projects" projects (Browser.move_projects t)
          @ group Collections "collections" collections (Browser.move_collections t)
          @ List.map (Option.to_list organize) ~f:(fun organizer ->
-           button ~kind:Quiet ~label:"Manage groups…" (fun () ->
+           Library_style.button ~appearance ~kind:Quiet ~label:"Manage groups…" (fun () ->
              leave_drawer
                (Library_organizer.activate
                   organizer
@@ -604,8 +658,11 @@ let sidebar t ~resources ~organize =
              (if List.is_empty workspaces
               then []
               else
-                button ~kind:Quiet ~label:"All workspaces" (fun () ->
-                  leave_drawer (Browser.workspace t ~authority None))
+                Library_style.button
+                  ~appearance
+                  ~kind:Quiet
+                  ~label:"All workspaces"
+                  (fun () -> leave_drawer (Browser.workspace t ~authority None))
                 :: workspaces)
              (Browser.move_workspaces t)))
 ;;

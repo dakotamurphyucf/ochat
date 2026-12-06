@@ -44,6 +44,7 @@ let () =
     Gpuio.Desktop.Identity.create ~identifier:"com.ochatlabs.ochat" ~name:"OChat" ()
     |> Or_error.ok_exn
   in
+  let initial_display_preferences = Library_display_preferences.initial () in
   App.run ~exit_on_last_window:false ~motion:System ~desktop:identity (fun env app ->
     (match font with
      | IBM_plex_mono ->
@@ -59,6 +60,12 @@ let () =
     in
     let state = Desktop_state.create ~env ~app ~local_startup in
     let current_window = ref None in
+    let library_appearance =
+      Library_display_preferences.observe
+        env
+        (App.scope app)
+        ~initial:initial_display_preferences
+    in
     let open_window () =
       App.open_window
         app
@@ -75,6 +82,7 @@ let () =
              ~app
              ~resources
              ~window
+             ~library_appearance
              ~width:!width
              ~height:!height)
       |> Or_error.map ~f:(fun window ->

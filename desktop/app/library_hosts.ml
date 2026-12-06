@@ -168,7 +168,7 @@ let authority t profile ~current =
     ~connect
 ;;
 
-let selector t ~all_hosts ~showing_all ~select =
+let selector t ~appearance ~all_hosts ~showing_all ~select =
   let open Gpuio in
   let id name = Choice.Id.of_string name |> Or_error.ok_exn in
   let local = id "embedded" in
@@ -218,10 +218,18 @@ let selector t ~all_hosts ~showing_all ~select =
       ; Padding_right (Length.px_exn 9.)
       ; Radius 7.
       ; Border_width 1.
-      ; Border_color Desktop_theme.line
+      ; Border_color (Library_appearance.line appearance ~normal:Desktop_theme.line)
       ; Background (Background.solid Desktop_theme.panel)
       ; Foreground (Desktop_theme.color Primary)
       ]
+    |> fun style ->
+    if appearance.Library_appearance.increase_contrast
+    then
+      Style.with_state_exn
+        style
+        Focused
+        [ Border_color (Library_appearance.focus appearance) ]
+    else style
   in
   View.select
     ~key:(Key.of_string_exn "library-runtime")

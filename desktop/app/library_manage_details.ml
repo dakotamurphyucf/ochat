@@ -20,6 +20,7 @@ let view
       library
       resources
       (state : Status.presentation)
+      ~appearance
       ~compact
       ~name
       ~tags
@@ -49,7 +50,7 @@ let view
         field
         ~style:
           (Style.merge
-             [ Library_organizer_content.input_style
+             [ Library_organizer_content.input_style appearance
              ; style [ Font_size 13.; Height (px (if compact then 40. else 36.)) ]
              ])
         ~initial_text:text
@@ -80,6 +81,7 @@ let view
       | _ -> false)
     |> Option.map ~f:(fun attach ->
       button
+        ~appearance
         resources
         ~compact
         ~enabled:(not working)
@@ -128,6 +130,7 @@ let view
      @ (if Form.allows form View_organization
         then
           Library_organizer_content.membership
+            ~appearance
             ~editable:state.can_organize
             organizer
             library
@@ -140,7 +143,11 @@ let view
              (style
                 [ Padding_top (px 8.)
                 ; Border_top_width 1.
-                ; Border_color Theme.line
+                ; Border_color
+                    (Library_appearance.compact_line
+                       appearance
+                       ~compact
+                       ~normal:Theme.line)
                 ; Justify_content Space_between
                 ; Align_items Center
                 ; Gap (px 8.)
@@ -152,7 +159,8 @@ let view
                   [ icon resources Workspace 13. 0xc5c8d7
                   ; Theme.text ~size:12. ~tone:Secondary workspace
                   ]))
-           ; Theme.button
+           ; Library_appearance.button
+               appearance
                ~kind:Primary_button
                ~compact
                ~enabled:(state.editable && not working)

@@ -14,6 +14,10 @@ You can run a conversation on **This Mac** or use an account on a named runtime.
 The runtime you choose owns the session, its provider settings and its tool
 permissions.
 
+On macOS, open **System Settings → Accessibility → Display** to change Library
+appearance. **Increase contrast** strengthens outlines and **Reduce transparency**
+makes sheet backdrops opaque. Both settings simplify Library artwork.
+
 ## Start a conversation on This Mac
 
 1. Open **Runtime hosts**, select **This Mac**, and choose **Manage provider**

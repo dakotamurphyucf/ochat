@@ -36,6 +36,7 @@ val authority : t -> Profile.t -> current:(unit -> bool) -> Library_service.Scop
 
 val selector
   :  t
+  -> appearance:Ochat_desktop_ui.Library_appearance.t
   -> all_hosts:(unit -> Workbench.action) option
   -> showing_all:bool
   -> select:(selection -> Workbench.action)

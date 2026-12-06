@@ -126,7 +126,15 @@ let row
   else control
 ;;
 
-let render state ~hosts ~window ~resources (context : Workbench.context) ~dismiss_drawer =
+let render
+      state
+      ~hosts
+      ~window
+      ~resources
+      ~appearance
+      (context : Workbench.context)
+      ~dismiss_drawer
+  =
   let compact = Workbench.Layout.compact context.layout in
   let sidebar = Desktop_state.sidebar state in
   let browser = Desktop_sidebar.browser sidebar in
@@ -142,6 +150,7 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
       Option.to_list
         (Option.map
            (Library_view.sidebar
+              ~appearance
               library
               ~resources
               ~organize:(Option.some_if manage (Desktop_state.organizer state)))

@@ -21,7 +21,8 @@ type catalog =
       }
 
 val render
-  :  resources:Resources.registered
+  :  appearance:Library_appearance.t
+  -> resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> workspace:string option
   -> catalog:catalog
@@ -34,7 +35,8 @@ val render
     named scope. Without [heading], use the current-workspace cover.
     [cover] supplies the collection's own presentation. *)
 val render_body
-  :  resources:Resources.registered
+  :  appearance:Library_appearance.t
+  -> resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> workspace:string option
   -> ?heading:string * string

@@ -150,7 +150,7 @@ let rollup_searches t window changes graph =
     graph
 ;;
 
-let search_field ?focus_scope editor ~text ~layout ~resources =
+let search_field ?focus_scope ~appearance editor ~text ~layout ~resources =
   let compact = Float.(Workbench.Layout.content_width layout <= 595.) in
   let height = if compact then 44. else 34. in
   let properties =
@@ -169,13 +169,16 @@ let search_field ?focus_scope editor ~text ~layout ~resources =
       ; Padding_right (px 9.)
       ; Background (Gpuio.Background.solid Desktop_theme.canvas)
       ; Border_width 1.
-      ; Border_color Desktop_theme.line
+      ; Border_color (Library_appearance.line appearance ~normal:Desktop_theme.line)
       ; Radius 7.
       ; Foreground (Desktop_theme.color Primary)
       ; Font_size 12.
       ]
     |> fun base ->
-    Gpuio.Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
+    Gpuio.Style.with_state_exn
+      base
+      Focused
+      [ Border_color (Library_appearance.focus appearance) ]
   in
   Option.value_map editor ~default:(Gpuio.View.row []) ~f:(fun search ->
     let children =
@@ -212,12 +215,18 @@ let search_field ?focus_scope editor ~text ~layout ~resources =
       Gpuio.View.focus_scope ~key ~config ~style:shell_style children)
 ;;
 
-let library_search_view t searches ~layout ~resources =
+let library_search_view t searches ~appearance ~layout ~resources =
   let browser = State.library t in
   match Library_browser.id browser, Library_browser.view browser with
   | Some id, Some view ->
     let focus_scope = key ("library-search-" ^ Library_browser.View_id.to_string id) in
-    search_field ~focus_scope (Map.find searches id) ~text:view.term ~layout ~resources
+    search_field
+      ~focus_scope
+      ~appearance
+      (Map.find searches id)
+      ~text:view.term
+      ~layout
+      ~resources
   | _ -> Gpuio.View.row []
 ;;
 
@@ -533,7 +542,7 @@ let conversation
      | Some _ | None -> context_button t ~window context)
 ;;
 
-let component t ~env ~app ~resources ~window ~width ~height graph =
+let component t ~env ~app ~resources ~window ~library_appearance ~width ~height graph =
   let open Cont.Let_syntax in
   let changes = State.changes t in
   let hosts =
@@ -611,6 +620,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     Library_organizer_view.component
       organizer
       ~library:(State.library t)
+      ~appearance:library_appearance
       ~window
       ~changes
       graph
@@ -623,7 +633,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and find_editors = find_editors
     and studio = studio
     and search = search
-    and rollup_search = rollup_search in
+    and rollup_search = rollup_search
+    and appearance = library_appearance in
     fun ~layout ~resources ->
       let mounted_library (context : Workbench.context) =
         let browser = State.library t in
@@ -636,6 +647,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let host_picker =
           Library_hosts.selector
             profiles
+            ~appearance
             ~all_hosts:
               (Option.some_if (State.has_named_catalog t) (fun () ->
                  State.select_rollup t ~window context Catalog))
@@ -671,6 +683,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                && List.is_empty (Library_read_peers.profiles (State.library_read_peers t))
           ->
           Session_library.render
+            ~appearance
             ~layout
             ~resources
             ~workspace
@@ -719,6 +732,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                  | Ok _ | Error _ -> Effect.Ignore))
           in
           Library_rollup_view.render
+            ~appearance
             (State.rollup t)
             view
             ~layout
@@ -730,7 +744,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                | Embedded_workspace -> workspace
                | Authorized_catalog -> None)
             ~host_picker
-            ~search:(search_field editor ~text ~layout ~resources)
+            ~search:(search_field ~appearance editor ~text ~layout ~resources)
             ~clear_search
             ~new_session:(State.new_rollup_session t ~window context view)
             ~open_row:(State.open_rollup_selection t ~window context view)
@@ -753,11 +767,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           in
           Library_view.render
             browser
+            ~appearance
             ~resources
             ~layout
             ~host_name
             ~host_picker:(Some host_picker)
-            ~search:(library_search_view t search ~layout ~resources)
+            ~search:(library_search_view t search ~appearance ~layout ~resources)
             ~new_session:(if can_create then new_session else None)
             ~open_session:(if can_open then open_session else None)
             ~open_at:(Option.some_if can_open activate)
@@ -775,6 +790,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           |> with_recovery
         | None, None ->
           Session_library.render
+            ~appearance
             ~layout
             ~resources
             ~workspace
@@ -791,6 +807,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         if not (State.library_visit_current t context.visit_id)
         then
           Session_library.render
+            ~appearance
             ~layout
             ~resources
             ~workspace:None
@@ -845,6 +862,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               else
                 Desktop_sidebar_view.render
                   t
+                  ~appearance
                   ~hosts
                   ~window
                   ~resources
@@ -989,10 +1007,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   let attention =
     let%arr _revision = changes
-    and _catalog = catalog_changes in
+    and _catalog = catalog_changes
+    and appearance = library_appearance in
     fun ~resources (context : Workbench.context) ->
       Option.map (State.attention_badge t context.route) ~f:(fun value ->
         Library_rollup_view.attention_control
+          ~appearance
           ~compact:(Workbench.Layout.compact context.layout)
           ~resources
           value

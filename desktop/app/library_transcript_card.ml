@@ -6,7 +6,7 @@ module Theme = Desktop_theme
 let px = Length.px_exn
 let style = Style.create_exn
 
-let view ~resources ~compact ~enabled ~permitted ~exported ~on_export =
+let view ~appearance ~resources ~compact ~enabled ~permitted ~exported ~on_export =
   let icon name size tone =
     Resources.icon resources name ~size ~color:(Theme.color tone) ()
   in
@@ -30,7 +30,7 @@ let view ~resources ~compact ~enabled ~permitted ~exported ~on_export =
     View.button_with_content
       ~accessible_name:"Export text"
       ~disabled:(not enabled)
-      ~style:(Theme.button_style ~kind:Default ~compact)
+      ~style:(Library_appearance.button_style appearance ~kind:Default ~compact)
       ~on_click:on_export
       (View.row
          ~style:(style [ Gap (px 6.); Align_items Center ])

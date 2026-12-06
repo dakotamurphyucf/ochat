@@ -4,6 +4,7 @@ val view
   :  Resources.registered
   -> Library_manage_runtime.t
   -> Library_manage_status.presentation
+  -> appearance:Library_appearance.t
   -> compact:bool
   -> local:bool
   -> view_security_state:bool

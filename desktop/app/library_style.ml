@@ -45,7 +45,7 @@ let emblem resources icon ~size ~glyph_size ~tone =
     [ Resources.icon resources icon ~size:glyph_size ~color:(rgb tone) () ]
 ;;
 
-let selection_style ~selected ~tone =
+let selection_style ~appearance ~selected ~tone =
   let background alpha =
     Style.Property.Background (Background.solid (rgb (blend 0x21232e tone alpha)))
   in
@@ -54,12 +54,20 @@ let selection_style ~selected ~tone =
     ; Padding (px 6.)
     ; Radius 7.
     ; Border_width 1.
-    ; Border_color (rgb (if selected then blend 0x3a3b4b tone 34 else 0x21232e))
+    ; Border_color
+        (if selected
+         then
+           Library_appearance.contrast
+             appearance
+             ~normal:(rgb (blend 0x3a3b4b tone 34))
+             (rgb tone)
+         else Library_appearance.line appearance ~normal:(rgb 0x21232e))
     ; background (if selected then 12 else 0)
     ]
   |> fun base ->
   Style.with_state_exn base Hovered [ background 17 ]
-  |> fun base -> Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
+  |> fun base ->
+  Style.with_state_exn base Focused [ Border_color (Library_appearance.focus appearance) ]
 ;;
 
 let heading size title =
@@ -71,8 +79,14 @@ let heading size title =
 
 let paragraph message = Desktop_theme.text ~size:13. ~tone:Secondary message
 
-let button ?disabled ?kind ~label on_press =
-  Desktop_theme.button ?enabled:(Option.map disabled ~f:not) ?kind ~label ~on_press ()
+let button
+      ?(appearance = Library_appearance.default)
+      ?(disabled = false)
+      ?(kind = Desktop_theme.Default)
+      ~label
+      on_press
+  =
+  Library_appearance.button appearance ~kind ~enabled:(not disabled) ~label ~on_press ()
 ;;
 
 let panel children =

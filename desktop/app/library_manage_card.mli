@@ -19,7 +19,8 @@ val heading
   -> Workbench.action Gpuio.View.t
 
 val button
-  :  Resources.registered
+  :  appearance:Library_appearance.t
+  -> Resources.registered
   -> compact:bool
   -> enabled:bool
   -> token:Resources.Icon.t

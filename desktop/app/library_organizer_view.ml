@@ -16,7 +16,7 @@ let style = Style.create_exn
 
 open Library_organizer_content
 
-let remove_session organizer library window form review ~layout ~resources =
+let remove_session organizer library window form review ~appearance ~layout ~resources =
   let row = Runtime.removal_row review in
   let compact = Workbench.Layout.compact layout in
   let busy = Form.working form in
@@ -63,6 +63,7 @@ let remove_session organizer library window form review ~layout ~resources =
     Option.some_if
       ((not pending) && Form.allows form View_session_transcript)
       (Library_manage_card.button
+         ~appearance
          resources
          ~compact
          ~enabled:(not busy)
@@ -84,6 +85,7 @@ let remove_session organizer library window form review ~layout ~resources =
   let title = "Delete session?" in
   let width = Workbench.Layout.width layout in
   Confirmation_sheet.create_with_content
+    ~library_appearance:appearance
     ~key:(key ("remove-session-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
     ~appearance:(Permanent_removal resources)
@@ -119,7 +121,7 @@ let remove_session organizer library window form review ~layout ~resources =
     ()
 ;;
 
-let render_form organizer library form ~layout ~resources ~name ~tags:_ =
+let render_form organizer library form ~appearance ~layout ~resources ~name ~tags:_ =
   let busy = Form.working form in
   let pending = Form.pending form in
   let compact = Workbench.Layout.compact layout in
@@ -130,7 +132,7 @@ let render_form organizer library form ~layout ~resources ~name ~tags:_ =
     Form.submit organizer form ~name:(from name (Form.initial_name form)) ~tags:""
   in
   let field title input text =
-    label title (Input.view input ~style:input_style ~initial_text:text)
+    label title (Input.view input ~style:(input_style appearance) ~initial_text:text)
   in
   let name_field title = field title name (Form.initial_name form) in
   let title, confirm_label, destructive, content, confirm =
@@ -162,7 +164,15 @@ let render_form organizer library form ~layout ~resources ~name ~tags:_ =
       ( "Organize sessions"
       , (if Option.is_some selected then "View in library" else "Done")
       , false
-      , organizer_body organizer library form ~resources ~kind ~selected ~compact
+      , organizer_body
+          organizer
+          library
+          form
+          ~appearance
+          ~resources
+          ~kind
+          ~selected
+          ~compact
       , fun () -> destination )
     | Create_group kind ->
       let description = group_kind kind in
@@ -260,6 +270,7 @@ let render_form organizer library form ~layout ~resources ~name ~tags:_ =
        Float.max 80. ((height *. 0.84) -. chrome))
   in
   Confirmation_sheet.create_with_content
+    ~library_appearance:appearance
     ~key:(key ("organize-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
     ?leading
@@ -293,7 +304,7 @@ let field window label ~editable graph =
   Input.create window ~config graph
 ;;
 
-let component organizer ~library ~window ~changes graph =
+let component organizer ~library ~appearance ~window ~changes graph =
   let open Cont.Let_syntax in
   let module Key = struct
     module T = struct
@@ -332,23 +343,34 @@ let component organizer ~library ~window ~changes graph =
         let%arr name = name
         and tags = tags
         and form = form
-        and _revision = changes in
+        and _revision = changes
+        and appearance = appearance in
         fun layout resources ->
           match Form.page form, Form.runtime form with
           | Confirm_remove review, _ ->
-            remove_session organizer library window form review ~layout ~resources
+            remove_session
+              organizer
+              library
+              window
+              form
+              review
+              ~appearance
+              ~layout
+              ~resources
           | _, Some runtime ->
             Library_manage_view.view
               organizer
               form
               runtime
+              ~appearance
               ~library
               ~window
               ~layout
               ~resources
               ~name
               ~tags
-          | _, None -> render_form organizer library form ~layout ~resources ~name ~tags)
+          | _, None ->
+            render_form organizer library form ~appearance ~layout ~resources ~name ~tags)
       graph
   in
   let%arr views = exact in

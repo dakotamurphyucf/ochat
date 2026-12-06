@@ -1020,7 +1020,97 @@ let with_peer_host env sw ~clock ~root ~name scopes f =
       report_duration clock (name ^ " shutdown") (fun () -> Daemon.shutdown daemon |> ok))
 ;;
 
+let test_library_appearance () =
+  let open Gpuio in
+  let open Ochat_desktop_ui in
+  let module Wire = Gpuio_protocol.Wire in
+  let rgb = Color.rgb_exn in
+  let rgba ~red ~green ~blue ~alpha =
+    Color.rgba ~red ~green ~blue ~alpha |> Or_error.ok_exn
+  in
+  let wire_color color =
+    match Color.Expert.value color with
+    | Rgba rgba -> Wire.Color.Rgba rgba
+    | Token _ | Opacity _ -> assert false
+  in
+  let normal_backdrop = rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 in
+  let contrast_backdrop = rgba ~red:12 ~green:11 ~blue:24 ~alpha:232 in
+  List.iter
+    [ false, false, normal_backdrop, 0x515064, 0xc5baff
+    ; true, false, contrast_backdrop, 0x999ead, 0xf4efff
+    ; false, true, rgb 0x0b0c11, 0x515064, 0xc5baff
+    ; true, true, rgb 0x0b0c11, 0x999ead, 0xf4efff
+    ]
+    ~f:(fun (increase_contrast, reduce_transparency, backdrop, outline, focus) ->
+      let appearance = { Library_appearance.increase_contrast; reduce_transparency } in
+      let sheet =
+        Confirmation_sheet.create_with_content
+          ~key:(Key.of_string_exn "library-appearance-fixture")
+          ~title:"Organize sessions"
+          ~library_appearance:appearance
+          ~standard:true
+          ~width:748.
+          ~content:(View.text "Collections")
+          ~cancel:ignore
+          ~confirm_label:"Done"
+          ~confirm:ignore
+          ~confirm_enabled:true
+          ~destructive:false
+          ~compact:true
+          ()
+        |> View.Expert.describe
+      in
+      let overlay = Option.value_exn sheet.overlay in
+      assert (Option.equal Color.equal overlay.backdrop (Some backdrop));
+      let properties style =
+        Style.Expert.to_wire style ~theme:Theme.default |> Or_error.ok_exn
+      in
+      let base =
+        List.find_map_exn (properties sheet.style) ~f:(function
+          | Wire.Style.Fields fields -> Some fields
+          | _ -> None)
+      in
+      let member expected = List.mem base expected ~equal:Wire.Field.equal in
+      assert (member (Border_color (wire_color (rgb outline))));
+      let flat = increase_contrast || reduce_transparency in
+      assert (
+        member
+          (Background
+             (if flat
+              then Solid (wire_color (rgb 0x1d1f2b))
+              else
+                Linear_gradient
+                  (145., wire_color (rgb 0x292a3a), 0., wire_color (rgb 0x20212e), 1.))));
+      let rec find_confirm children =
+        List.find_map children ~f:(fun child ->
+          let node = View.Expert.describe child in
+          if Option.equal Key.equal node.key (Some (Key.of_string_exn "confirm"))
+          then Some node.style
+          else find_confirm node.children)
+      in
+      let confirm_style = find_confirm sheet.children |> Option.value_exn in
+      let focused =
+        Style.with_state_exn (Style.create_exn []) Focused [ Border_width 1. ]
+        |> properties
+        |> List.find_map_exn ~f:(function
+          | Wire.Style.State (state, _) -> Some state
+          | _ -> None)
+      in
+      assert (
+        List.exists (properties confirm_style) ~f:(function
+          | Wire.Style.State (state, fields) when Int64.equal state focused ->
+            List.mem
+              fields
+              (Border_color (wire_color (rgb focus)))
+              ~equal:Wire.Field.equal
+          | _ -> false));
+      let gradient = Desktop_theme.gradient ~angle:110. 0x34273a 0x292539 in
+      let expected = if flat then Background.solid (rgb 0x251f32) else gradient in
+      assert (Background.equal (Library_appearance.request appearance gradient) expected))
+;;
+
 let () =
+  test_library_appearance ();
   Mirage_crypto_rng_unix.use_default ();
   Eio_main.run (fun env ->
     let clock = Eio.Stdenv.mono_clock env in

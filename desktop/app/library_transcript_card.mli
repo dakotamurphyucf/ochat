@@ -1,5 +1,6 @@
 val view
-  :  resources:Ochat_desktop_ui.Resources.registered
+  :  appearance:Ochat_desktop_ui.Library_appearance.t
+  -> resources:Ochat_desktop_ui.Resources.registered
   -> compact:bool
   -> enabled:bool
   -> permitted:bool

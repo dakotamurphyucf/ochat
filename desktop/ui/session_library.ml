@@ -76,7 +76,7 @@ let cover_lines () =
     bars
 ;;
 
-let workspace_header resources ~width ~compact ~text ~create =
+let workspace_header appearance resources ~width ~compact ~text ~create =
   let emblem_size = if compact then 40. else 50. in
   let emblem =
     View.row
@@ -87,8 +87,12 @@ let workspace_header resources ~width ~compact ~text ~create =
            ; Shrink 0.
            ; Radius (if compact then 9. else 12.)
            ; Border_width 1.
-           ; Border_color (rgb 0x716783)
-           ; Background (Theme.gradient ~angle:145. 0x514762 0x35374e)
+           ; Border_color
+               (Library_appearance.workspace_border appearance ~normal:(rgb 0x716783))
+           ; Background
+               (Library_appearance.emblem
+                  appearance
+                  (Theme.gradient ~angle:145. 0x514762 0x35374e))
            ; Align_items Center
            ; Justify_content Center
            ])
@@ -129,17 +133,23 @@ let workspace_header resources ~width ~compact ~text ~create =
          ; Padding_right (px 19.)
          ; Gap (px (if compact then 11. else 16.))
          ; Border_width 1.
-         ; Border_color (rgb 0x46516a)
-         ; Background (Theme.gradient ~angle:108. 0x2c2c44 0x202532)
+         ; Border_color
+             (Library_appearance.workspace_border appearance ~normal:(rgb 0x46516a))
+         ; Background
+             (Library_appearance.panel
+                appearance
+                (Theme.gradient ~angle:108. 0x2c2c44 0x202532))
          ; Align_items (if narrow then Start else Center)
          ; Overflow Hidden
          ])
-    ((if compact then [] else [ cover_lines () ])
+    ((if compact || Library_appearance.flat appearance
+      then []
+      else [ View.with_key (cover_lines ()) (Key.of_string_exn "workspace-cover-lines") ])
      @ [ icon_and_text ]
      @ Option.to_list create)
 ;;
 
-let header resources ~layout ~workspace ~heading ~new_session =
+let header appearance resources ~layout ~workspace ~heading ~new_session =
   let width = Workbench.Layout.width layout in
   let compact = Workbench.Layout.compact layout in
   let headline, support =
@@ -165,13 +175,12 @@ let header resources ~layout ~workspace ~heading ~new_session =
       let key = Key.of_string_exn "new-session" in
       match heading with
       | None ->
-        Theme.button
+        View.button
           ~key
-          ~kind:Primary_button
-          ~compact
-          ~label:action
-          ~on_press:on_click
-          ()
+          ~style:
+            (Library_appearance.button_style appearance ~kind:Primary_button ~compact)
+          ~on_click
+          action
       | Some _ ->
         let text ~size label =
           View.text
@@ -180,7 +189,8 @@ let header resources ~layout ~workspace ~heading ~new_session =
         in
         View.button_with_content
           ~key
-          ~style:(Theme.button_style ~kind:Primary_button ~compact)
+          ~style:
+            (Library_appearance.button_style appearance ~kind:Primary_button ~compact)
           ~accessible_name:action
           ~on_click
           (View.row
@@ -190,7 +200,15 @@ let header resources ~layout ~workspace ~heading ~new_session =
   in
   let support_style, gap =
     match heading with
-    | None -> [ Style.Property.Font_size 13.; Foreground (rgb 0xc8cce3) ], 3.
+    | None ->
+      ( [ Style.Property.Font_size 13.
+        ; Foreground
+            (Library_appearance.contrast
+               appearance
+               ~normal:(rgb 0xc8cce3)
+               (Theme.color Primary))
+        ]
+      , 3. )
     | Some _ ->
       ( Theme.text_style ~size:13. ~weight:500 ~tone:Secondary
         @ [ Line_height (pct 145.); White_space Normal ]
@@ -215,7 +233,7 @@ let header resources ~layout ~workspace ~heading ~new_session =
            ; Margin_bottom (px (if compact then 1. else 6.))
            ])
       (text :: Option.to_list create)
-  | None -> workspace_header resources ~width ~compact ~text ~create
+  | None -> workspace_header appearance resources ~width ~compact ~text ~create
 ;;
 
 type row =
@@ -233,7 +251,16 @@ type catalog =
       ; more : bool
       }
 
-let render_body ~resources ~layout ~workspace ?heading ?cover ~new_session contents =
+let render_body
+      ~appearance
+      ~resources
+      ~layout
+      ~workspace
+      ?heading
+      ?cover
+      ~new_session
+      contents
+  =
   let compact = Workbench.Layout.compact layout in
   let width = Workbench.Layout.width layout in
   let inset =
@@ -263,19 +290,31 @@ let render_body ~resources ~layout ~workspace ?heading ?cover ~new_session conte
            ; Padding_right (px inset)
            ; Overflow_y Scroll
            ; Align_items Center
-           ; Background (Theme.gradient ~angle:155. 0x1c1b29 0x161721)
+           ; Background
+               (Library_appearance.panel
+                  appearance
+                  (Theme.gradient ~angle:155. 0x1c1b29 0x161721))
            ])
       [ View.column
           ~style:(style [ Width (pct 100.); Max_width (px 1200.); Gap (px 14.) ])
           (Option.value_or_thunk cover ~default:(fun () ->
-             header resources ~layout ~workspace ~heading ~new_session)
+             header appearance resources ~layout ~workspace ~heading ~new_session)
            :: contents)
       ]
   in
   { Workbench.title = "Sessions"; body; inspector = None; developer_dock = None }
 ;;
 
-let render ~resources ~layout ~workspace ~catalog ~configure ~new_session ~controls =
+let render
+      ~appearance
+      ~resources
+      ~layout
+      ~workspace
+      ~catalog
+      ~configure
+      ~new_session
+      ~controls
+  =
   let compact = Workbench.Layout.compact layout in
   let panel ~title ~detail ~action =
     View.column
@@ -305,7 +344,13 @@ let render ~resources ~layout ~workspace ~catalog ~configure ~new_session ~contr
   in
   let invitation action label =
     Option.map action ~f:(fun on_press ->
-      Theme.button ~kind:Primary_button ~compact ~label ~on_press ())
+      Library_appearance.button
+        appearance
+        ~kind:Primary_button
+        ~compact
+        ~label
+        ~on_press
+        ())
   in
   let panel =
     match catalog with
@@ -382,6 +427,7 @@ let render ~resources ~layout ~workspace ~catalog ~configure ~new_session ~contr
       (role (Theme.text ~size:19. ~weight:700 "Session library") (Heading 2) :: rows)
   in
   render_body
+    ~appearance
     ~resources
     ~layout
     ~workspace
@@ -391,6 +437,7 @@ let render ~resources ~layout ~workspace ~catalog ~configure ~new_session ~contr
 
 let unavailable ~resources ~layout =
   render
+    ~appearance:Library_appearance.default
     ~resources
     ~layout
     ~workspace:None

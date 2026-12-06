@@ -4,6 +4,7 @@ module P = Agent_protocol
 
 val render
   :  Library_browser.t
+  -> appearance:Library_appearance.t
   -> resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> host_name:string
@@ -22,6 +23,7 @@ val render
 
 val sidebar
   :  Library_browser.t
+  -> appearance:Library_appearance.t
   -> resources:Resources.registered
   -> organize:Library_organizer.t option
   -> (dismiss_drawer:(unit -> Workbench.action) -> Workbench.action Gpuio.View.t) option

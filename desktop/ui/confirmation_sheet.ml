@@ -10,7 +10,13 @@ type appearance =
   | Compact_decision
   | Permanent_removal of Resources.registered
 
-let close_control ?(focus = Button.Focus.Preserve) resources ~label ~on_press =
+let close_control
+      ?(library_appearance = Library_appearance.default)
+      ?(focus = Button.Focus.Preserve)
+      resources
+      ~label
+      ~on_press
+  =
   let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
   View.button_with_content
     ~key:(Key.of_string_exn "close-sheet-header")
@@ -32,7 +38,15 @@ let close_control ?(focus = Button.Focus.Preserve) resources ~label ~on_press =
        Style.with_state_exn
          style
          Hovered
-         [ Background (Background.solid Desktop_theme.raised) ])
+         [ Background (Background.solid Desktop_theme.raised) ]
+       |> fun style ->
+       if library_appearance.increase_contrast
+       then
+         Style.with_state_exn
+           style
+           Focused
+           [ Border_width 2.; Border_color (Library_appearance.focus library_appearance) ]
+       else style)
     ~on_click:on_press
     (Resources.toolbar_glyph resources Close ~fallback:"×")
   |> Or_error.ok_exn
@@ -43,6 +57,7 @@ let create_with_content
       ~title
       ?(standard = false)
       ?(appearance = Standard)
+      ?(library_appearance = Library_appearance.default)
       ?leading
       ?consequence
       ?subtitle
@@ -64,6 +79,10 @@ let create_with_content
       ~compact
       ()
   =
+  let line =
+    Library_appearance.compact_line library_appearance ~compact ~normal:Desktop_theme.line
+  in
+  let surface = Library_appearance.panel library_appearance in
   let host_access =
     match appearance with
     | Host_access -> true
@@ -145,11 +164,15 @@ let create_with_content
       ([ Style.Property.Background
            (if Option.is_some removal_header
             then Background.solid (rgb 0x1d1e28)
-            else Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
-       ; Border_color (rgb 0x515064)
+            else surface (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e))
+       ; Border_color
+           (Library_appearance.compact_line
+              library_appearance
+              ~compact
+              ~normal:(rgb 0x515064))
        ; Border_width 1.
        ; Radius (if compact_decision then 14. else 18.)
-       ; Shadows [ shadow ]
+       ; Shadows (if library_appearance.reduce_transparency then [] else [ shadow ])
        ; Max_width
            (Length.percent_exn
               (if
@@ -177,18 +200,21 @@ let create_with_content
          ~decision:(if compact then 15. else 21.))
   in
   let artwork =
-    Option.bind removal_header ~f:(fun resources ->
-      Resources.manage_header_dots
-        resources
-        ~style:
-          (Style.create_exn
-             [ Position Absolute
-             ; Right (px 0.)
-             ; Top (px 0.)
-             ; Width (px (if compact then 116. else 193.))
-             ; Height (Length.percent_exn 100.)
-             ; Pointer_events false
-             ]))
+    if Library_appearance.flat library_appearance
+    then None
+    else
+      Option.bind removal_header ~f:(fun resources ->
+        Resources.manage_header_dots
+          resources
+          ~style:
+            (Style.create_exn
+               [ Position Absolute
+               ; Right (px 0.)
+               ; Top (px 0.)
+               ; Width (px (if compact then 116. else 193.))
+               ; Height (Length.percent_exn 100.)
+               ; Pointer_events false
+               ]))
   in
   let header =
     View.row
@@ -219,20 +245,22 @@ let create_with_content
             @
             if Option.is_some removal_header
             then
-              [ Background (Desktop_theme.gradient ~angle:110. 0x38303a 0x20212c)
+              [ Background
+                  (surface (Desktop_theme.gradient ~angle:110. 0x38303a 0x20212c))
               ; Border_bottom_width 1.
-              ; Border_color Desktop_theme.line
+              ; Border_color line
               ; Overflow_x Hidden
               ; Overflow_y Hidden
               ]
             else if host_access || promote_cancel || compact_decision
             then []
-            else [ Border_bottom_width 1.; Border_color Desktop_theme.line ]))
-      (Option.to_list artwork
+            else [ Border_bottom_width 1.; Border_color line ]))
+      (List.map (Option.to_list artwork) ~f:(fun image ->
+         View.with_key image (Key.of_string_exn "confirmation-artwork"))
        @ Option.to_list leading
        @ [ title_view ]
        @ List.map (Option.to_list close) ~f:(fun (resources, label) ->
-         close_control resources ~label ~on_press:cancel))
+         close_control ~library_appearance resources ~label ~on_press:cancel))
   in
   let body =
     let content =
@@ -270,14 +298,16 @@ let create_with_content
     [ View.button
         ~key:(Key.of_string_exn "cancel")
         ~style:
-          (Desktop_theme.button_style
+          (Library_appearance.button_style
+             library_appearance
              ~kind:(if promote_cancel then Primary_button else Default)
              ~compact)
         ?config:cancel_config
         ~disabled:(not cancel_enabled)
         ~on_click:cancel
         cancel_label
-    ; Desktop_theme.button
+    ; Library_appearance.button
+        library_appearance
         ~key:(Key.of_string_exn "confirm")
         ~kind:
           (if promote_cancel
@@ -316,12 +346,13 @@ let create_with_content
             @
             if host_access || promote_cancel || Option.is_some removal_header
             then []
-            else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
+            else [ Border_top_width 1.; Border_color line ]))
       (if promote_cancel
        then actions @ Option.to_list secondary_action
        else Option.to_list secondary_action @ actions)
   in
-  let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
+  let normal = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
+  let backdrop = Library_appearance.backdrop library_appearance ~normal in
   let content_style =
     if fixed_actions
     then Some (Style.create_exn [ Min_height (px 0.); Shrink 1. ])

@@ -13,7 +13,14 @@ let style = Style.create_exn
 let solid value = Background.solid (Color.rgb_exn value)
 let mint = 0x9ad8cb
 
-let runtime_action resources runtime ~compact ~enabled (action : Status.action) =
+let runtime_action
+      ~appearance
+      resources
+      runtime
+      ~compact
+      ~enabled
+      (action : Status.action)
+  =
   let label, token =
     match action with
     | Attach -> "Attach to edit", Resources.Icon.Link
@@ -23,7 +30,7 @@ let runtime_action resources runtime ~compact ~enabled (action : Status.action) 
     | Reload -> "Check status", Refresh_cw
     | Check_receipt -> "Check original receipt", Refresh_cw
   in
-  button resources ~compact ~enabled ~token ~label ~on_press:(fun () ->
+  button ~appearance resources ~compact ~enabled ~token ~label ~on_press:(fun () ->
     Runtime.act runtime action)
 ;;
 
@@ -65,7 +72,7 @@ let activity_text (session : P.Session.t) ~view_security_state =
     else "Idle", Primary
 ;;
 
-let fact label (value, tone) ~last =
+let fact ~line label (value, tone) ~last =
   View.row
     ~style:
       (style
@@ -75,7 +82,7 @@ let fact label (value, tone) ~last =
           ; Align_items Center
           ; Justify_content Space_between
           ]
-          @ if last then [] else [ Border_bottom_width 1.; Border_color Theme.line ]))
+          @ if last then [] else [ Border_bottom_width 1.; Border_color line ]))
     [ Theme.text ~size:11. ~tone:Secondary label
     ; View.row
         ~style:(style [ Align_items Center; Gap (px 5.) ])
@@ -97,6 +104,7 @@ let view
       resources
       runtime
       (state : Status.presentation)
+      ~appearance
       ~compact
       ~local
       ~view_security_state
@@ -131,7 +139,13 @@ let view
          | _ -> 0))
     |> List.map ~f:(fun action ->
       let button =
-        runtime_action resources runtime ~compact ~enabled:(not state.busy) action
+        runtime_action
+          ~appearance
+          resources
+          runtime
+          ~compact
+          ~enabled:(not state.busy)
+          action
       in
       match action, state.error with
       | Status.Detach, Some { code = Conflict; retryable = true; message; _ }
@@ -139,6 +153,8 @@ let view
         focus_on_mount button
       | _ -> button)
   in
+  let line = Library_appearance.compact_line appearance ~compact ~normal:Theme.line in
+  let fact = fact ~line in
   panel
     ([ heading resources Activity mint "Runtime"
      ; View.column
@@ -150,7 +166,7 @@ let view
               ; Padding_right (px 9.)
               ; Radius 8.
               ; Border_width 1.
-              ; Border_color Theme.line
+              ; Border_color line
               ; Background (solid 0x16171f)
               ])
          [ fact "Connection" (connection_text state.connection) ~last:false

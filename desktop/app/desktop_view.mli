@@ -6,6 +6,7 @@ val component
   -> app:Gpuio_eio.App.t
   -> resources:Resources.t
   -> window:Gpuio_eio.App.Window.t
+  -> library_appearance:Library_appearance.t Bonsai.Cont.t
   -> width:float
   -> height:float
   -> Bonsai.Cont.graph

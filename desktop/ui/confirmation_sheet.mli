@@ -14,7 +14,8 @@ val create
 
 (** Quiet header dismiss control shared by native modal forms. *)
 val close_control
-  :  ?focus:Gpuio.Button.Focus.t
+  :  ?library_appearance:Library_appearance.t
+  -> ?focus:Gpuio.Button.Focus.t
   -> Resources.registered
   -> label:string
   -> on_press:(unit -> 'action)
@@ -44,6 +45,7 @@ val create_with_content
   -> title:string
   -> ?standard:bool
   -> ?appearance:appearance
+  -> ?library_appearance:Library_appearance.t
   -> ?leading:'action Gpuio.View.t
   -> ?consequence:string
   -> ?subtitle:string

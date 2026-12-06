@@ -13,7 +13,7 @@ let pct = Length.percent_exn
 let style = Style.create_exn
 let id value = Choice.Id.of_string value |> Or_error.ok_exn
 
-let input_style =
+let input_style appearance =
   style
     [ Width (pct 100.)
     ; Height (px 39.)
@@ -22,10 +22,14 @@ let input_style =
     ; Radius 8.
     ; Background (Background.solid Theme.canvas)
     ; Border_width 1.
-    ; Border_color Theme.line
+    ; Border_color (Library_appearance.line appearance ~normal:Theme.line)
     ; Foreground (Theme.color Primary)
     ]
-  |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
+  |> fun style ->
+  Style.with_state_exn
+    style
+    Focused
+    [ Border_color (Library_appearance.focus appearance) ]
 ;;
 
 let label title field =
@@ -43,8 +47,8 @@ let note ~tone message =
     message
 ;;
 
-let button ?(enabled = true) title on_press =
-  Theme.button ~enabled ~label:title ~on_press ()
+let button appearance ?(enabled = true) title on_press =
+  Library_appearance.button appearance ~enabled ~label:title ~on_press ()
 ;;
 
 let group_kind = function
@@ -70,22 +74,24 @@ let page_items = function
   | Unloaded | Loading None | Failed { last_authorized = None; _ } -> []
 ;;
 
-let pager ~kind ~restart ~previous ~next move =
+let pager ~appearance ~kind ~restart ~previous ~next move =
   if restart || previous || next
   then
     [ View.row
         ~style:(style [ Gap (px 8.); Wrap Wrap ])
         [ button
+            appearance
             ~enabled:(restart || previous)
             ((if restart then "First " else "Previous ") ^ kind)
             (fun () -> move (if restart then Library_pages.First else Previous))
-        ; button ~enabled:next ("More " ^ kind) (fun () -> move Library_pages.Next)
+        ; button appearance ~enabled:next ("More " ^ kind) (fun () ->
+            move Library_pages.Next)
         ]
     ]
   else []
 ;;
 
-let membership ?(editable = true) organizer library form =
+let membership ~appearance ?(editable = true) organizer library form =
   let (project_page, collection_page), projects, collections =
     match Browser.view library with
     | Some s ->
@@ -123,7 +129,7 @@ let membership ?(editable = true) organizer library form =
   let project =
     View.select
       ~key:(key "organization-project")
-      ~style:input_style
+      ~style:(input_style appearance)
       ~config:
         (Choice.Config.create
            ~label:"Project"
@@ -145,7 +151,7 @@ let membership ?(editable = true) organizer library form =
       let tone = Library_style.tone (Collection id) in
       let tint base percent = Library_style.blend base tone percent |> Color.rgb_exn in
       let color value = Color.rgb_exn value in
-      let appearance =
+      let indicator =
         Control_appearance.create
           ~size:13.
           ~gap:6.
@@ -153,7 +159,8 @@ let membership ?(editable = true) organizer library form =
             (style
                [ Radius 3.
                ; Border_width 1.
-               ; Border_color (tint 0x585b6a 30)
+               ; Border_color
+                   (Library_appearance.line appearance ~normal:(tint 0x585b6a 30))
                ; Background (Background.solid (color 0x2a2a34))
                ]
              |> fun indicator ->
@@ -176,12 +183,23 @@ let membership ?(editable = true) organizer library form =
                 ; Padding_right (px 7.)
                 ; Radius 7.
                 ; Border_width 1.
-                ; Border_color (tint 0x393a49 (if checked then 37 else 0))
+                ; Border_color
+                    (if checked
+                     then
+                       Library_appearance.contrast
+                         appearance
+                         ~normal:(tint 0x393a49 37)
+                         (color tone)
+                     else Library_appearance.line appearance ~normal:(tint 0x393a49 0))
                 ; Background
                     (Background.solid (tint 0x252631 (if checked then 13 else 0)))
                 ])
-           |> fun chip -> Style.with_state_exn chip Focused [ Border_color Theme.focus ])
-        ~appearance
+           |> fun chip ->
+           Style.with_state_exn
+             chip
+             Focused
+             [ Border_color (Library_appearance.focus appearance) ])
+        ~appearance:indicator
         ~disabled:((not editable) || Form.working form || Form.pending form)
         ~state:(if checked then Checked else Unchecked)
         ~on_toggle:(fun () ->
@@ -198,6 +216,7 @@ let membership ?(editable = true) organizer library form =
     in
     notice
     @ pager
+        ~appearance
         ~kind:
           (match kind with
            | Browser.Projects -> "projects"
@@ -218,7 +237,7 @@ let membership ?(editable = true) organizer library form =
   @ paging Collections collection_page (Browser.move_collections library)
 ;;
 
-let organizer_body organizer library form ~resources ~kind ~selected ~compact =
+let organizer_body organizer library form ~appearance ~resources ~kind ~selected ~compact =
   let change page () = Form.advance organizer form page in
   let heading size title = Theme.text ~size ~weight:665 title in
   let card ?(grow = 1.) children =
@@ -232,7 +251,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
            ; Padding (px 10.)
            ; Radius 11.
            ; Border_width 1.
-           ; Border_color Theme.line
+           ; Border_color (Library_appearance.line appearance ~normal:Theme.line)
            ; Background (Background.solid Theme.panel)
            ])
       children
@@ -285,7 +304,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
       let button =
         View.button_with_content
           ~accessible_name:name
-          ~style:(Library_style.selection_style ~selected ~tone)
+          ~style:(Library_style.selection_style ~appearance ~selected ~tone)
           ~on_click:(change (Organize (kind, Some row)))
           (View.row
              ~style:(style [ Width (pct 100.); Gap (px 9.); Align_items Center ])
@@ -311,14 +330,14 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
         ([ heading 14. plural; View.row ~style:(style [ Grow 1. ]) [] ]
          @
          if writable
-         then [ button ("New " ^ kind_name) (change (Create_group kind)) ]
+         then [ button appearance ("New " ^ kind_name) (change (Create_group kind)) ]
          else [])
     in
     card
       ~grow:0.9
       ([ tools ]
        @ List.map rows ~f:open_group
-       @ pager ~kind:(kind_name ^ "s") ~restart ~previous ~next move
+       @ pager ~appearance ~kind:(kind_name ^ "s") ~restart ~previous ~next move
        @
        if List.is_empty rows
        then [ note ~tone:Secondary ("No " ^ kind_name ^ "s on this host yet.") ]
@@ -353,7 +372,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
                  ; Gap (px 8.)
                  ; Padding (px 7.)
                  ; Border_top_width 1.
-                 ; Border_color Theme.line
+                 ; Border_color (Library_appearance.line appearance ~normal:Theme.line)
                  ])
             [ Library_style.emblem resources Messages ~size:27. ~glyph_size:14. ~tone
             ; View.column
@@ -377,8 +396,8 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
       let actions =
         if writable
         then
-          [ button "Rename" (change (Rename_group group_row))
-          ; button "Delete…" (change (Verify_delete group_row))
+          [ button appearance "Rename" (change (Rename_group group_row))
+          ; button appearance "Delete…" (change (Verify_delete group_row))
           ]
         else []
       in
@@ -401,10 +420,12 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
                ; Align_items Center
                ; Radius 7.
                ; Background
-                   (Theme.gradient
-                      ~angle:105.
-                      (Library_style.blend 0x222433 tone 18)
-                      0x20212b)
+                   (Library_appearance.panel
+                      appearance
+                      (Theme.gradient
+                         ~angle:105.
+                         (Library_style.blend 0x222433 tone 18)
+                         0x20212b))
                ])
           [ Library_style.emblem resources (icon kind) ~size:44. ~glyph_size:24. ~tone
           ; View.column
@@ -419,6 +440,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
          @ feedback
          @ rows
          @ pager
+             ~appearance
              ~kind:"members"
              ~restart
              ~previous
@@ -431,7 +453,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
     let selected = String.equal label plural in
     View.button_with_content
       ~accessible_name:label
-      ~style:(Library_style.selection_style ~selected ~tone)
+      ~style:(Library_style.selection_style ~appearance ~selected ~tone)
       ~on_click:(change (Organize (candidate, None)))
       (View.row
          ~style:(style [ Gap (px 6.); Align_items Center ])

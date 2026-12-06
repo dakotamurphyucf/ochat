@@ -17,7 +17,15 @@ let solid value = Background.solid (rgb value)
 let plum = 0xc5b0f5
 let peach = 0xefbb96
 
-let retention organizer form runtime (state : Status.presentation) resources ~compact =
+let retention
+      organizer
+      form
+      runtime
+      (state : Status.presentation)
+      resources
+      ~appearance
+      ~compact
+  =
   let row = state.row in
   let icon = Resources.Icon.History in
   let resume_required =
@@ -46,6 +54,7 @@ let retention organizer form runtime (state : Status.presentation) resources ~co
   let action kind ~available ~label ~token on_press =
     let action =
       button
+        ~appearance
         resources
         ~compact
         ~enabled:(available && not state.busy)
@@ -114,6 +123,7 @@ let retention organizer form runtime (state : Status.presentation) resources ~co
 let sheet
       organizer
       form
+      ~appearance
       ~layout
       ~resources
       ~title
@@ -128,23 +138,27 @@ let sheet
   let width = Float.min (if unavailable then 514. else 748.) (width -. 32.) in
   let close =
     Confirmation_sheet.close_control
+      ~library_appearance:appearance
       ~focus:(Focusable Tab_order.default)
       resources
       ~label:"Close session settings"
       ~on_press:(fun () -> Form.dismiss organizer)
   in
   let artwork =
-    Resources.manage_header_dots
-      resources
-      ~style:
-        (style
-           [ Position Absolute
-           ; Right (px 0.)
-           ; Top (px 0.)
-           ; Width (px (if compact then 136. else 264.))
-           ; Height (pct 100.)
-           ; Pointer_events false
-           ])
+    if Library_appearance.flat appearance
+    then None
+    else
+      Resources.manage_header_dots
+        resources
+        ~style:
+          (style
+             [ Position Absolute
+             ; Right (px 0.)
+             ; Top (px 0.)
+             ; Width (px (if compact then 136. else 264.))
+             ; Height (pct 100.)
+             ; Pointer_events false
+             ])
   in
   let header =
     View.row
@@ -158,12 +172,17 @@ let sheet
            ; Padding_bottom (px (if compact then 16. else 21.))
            ; Padding_left (px (if compact then 12. else 23.))
            ; Padding_right (px (if compact then 12. else 23.))
-           ; Background (Theme.gradient ~angle:107. 0x343442 0x1c1d28)
+           ; Background
+               (Library_appearance.panel
+                  appearance
+                  (Theme.gradient ~angle:107. 0x343442 0x1c1d28))
            ; Border_bottom_width 1.
-           ; Border_color Theme.line
+           ; Border_color
+               (Library_appearance.compact_line appearance ~compact ~normal:Theme.line)
            ; Shrink 0.
            ])
-      (Option.to_list artwork
+      (List.map (Option.to_list artwork) ~f:(fun image ->
+         View.with_key image (key "manage-header-art"))
        @ [ Library_style.emblem
              resources
              (if unavailable then Shield_alert else Inspector_sliders_horizontal)
@@ -173,7 +192,9 @@ let sheet
          ; View.column
              ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
              (Library_style.heading (if compact then 19. else 22.) title :: subtitle)
-         ; (if focus_close then focus_on_mount close else close)
+         ; (if focus_close
+            then View.with_key (focus_on_mount close) (key "manage-header-close-focus")
+            else close)
          ])
   in
   let body =
@@ -207,18 +228,33 @@ let sheet
          ; Max_height (if compact then px (Float.max 120. (height -. 28.)) else pct 92.)
          ; Radius 19.
          ; Border_width 1.
-         ; Border_color (rgb 0x525463)
+         ; Border_color
+             (Library_appearance.compact_line appearance ~compact ~normal:(rgb 0x525463))
          ; Background (solid 0x1c1d28)
          ; Overflow_x Hidden
          ; Overflow_y Hidden
          ])
-    ~backdrop:(Color.rgba ~red:12 ~green:11 ~blue:24 ~alpha:166 |> Or_error.ok_exn)
+    ~backdrop:
+      (Library_appearance.backdrop
+         appearance
+         ~normal:(Color.rgba ~red:12 ~green:11 ~blue:24 ~alpha:166 |> Or_error.ok_exn))
     ~config
     ~on_dismiss:(fun _ -> Form.dismiss organizer)
     (Some (View.column [ header; body ]))
 ;;
 
-let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags =
+let view
+      organizer
+      form
+      runtime
+      ~appearance
+      ~library
+      ~window
+      ~layout
+      ~resources
+      ~name
+      ~tags
+  =
   let state = Runtime.presentation runtime in
   let compact = Float.(Workbench.Layout.width layout <= 580.) in
   match state.connection with
@@ -234,6 +270,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
     sheet
       organizer
       form
+      ~appearance
       ~layout
       ~resources
       ~title:"Session unavailable"
@@ -274,6 +311,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
         library
         resources
         state
+        ~appearance
         ~compact
         ~name
         ~tags
@@ -283,12 +321,14 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
         resources
         runtime
         state
+        ~appearance
         ~compact
         ~local
         ~view_security_state:(Form.allows form View_security_state)
     in
     let transcript =
       Library_transcript_card.view
+        ~appearance
         ~resources
         ~compact
         ~enabled:((not (Form.working form)) && Form.allows form View_session_transcript)
@@ -304,7 +344,9 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
           ~style:(style [ Gap (px 5.) ])
           [ transcript; copy ~tone:Attention error.message ]
     in
-    let retention = retention organizer form runtime state resources ~compact in
+    let retention =
+      retention organizer form runtime state resources ~appearance ~compact
+    in
     let columns left right =
       let stretch ratio child =
         View.column
@@ -323,6 +365,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
     sheet
       organizer
       form
+      ~appearance
       ~layout
       ~resources
       ~title:(if state.row.archived then "Archived session" else "Manage session")

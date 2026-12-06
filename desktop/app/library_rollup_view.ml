@@ -12,7 +12,6 @@ let pct = Length.percent_exn
 let rgb = Color.rgb_exn
 let style = Style.create_exn
 let key = Key.of_string_exn
-let button = Library_style.button
 let paragraph = Library_style.paragraph
 let heading = Library_style.heading
 let action f = Bonsai.Effect.of_thunk f
@@ -22,7 +21,7 @@ let count = function
   | At_least total -> sprintf "%d+" total
 ;;
 
-let attention_control ~compact ~resources value on_click =
+let attention_control ~appearance ~compact ~resources value on_click =
   let amount =
     match value with
     | Aggregate.At_least 0 -> None
@@ -31,12 +30,12 @@ let attention_control ~compact ~resources value on_click =
   let fill color = Style.Property.Background (Background.solid (rgb color)) in
   let base =
     Style.merge
-      [ Theme.button_style ~kind:Default ~compact
+      [ Library_appearance.button_style appearance ~kind:Default ~compact
       ; style
           [ Min_height (px 34.)
           ; Radius 7.
           ; Shrink 0.
-          ; Border_color (rgb 0x6e5547)
+          ; Border_color (Library_appearance.line appearance ~normal:(rgb 0x6e5547))
           ; fill 0x302631
           ]
       ]
@@ -74,7 +73,7 @@ let attention_control ~compact ~resources value on_click =
   |> Or_error.ok_exn
 ;;
 
-let filters t (model : Rollup.presentation) =
+let filters t ~appearance (model : Rollup.presentation) =
   let running, waiting =
     match model.filter, model.page with
     | Archived, _ | _, None -> "Running", "Needs input"
@@ -93,7 +92,7 @@ let filters t (model : Rollup.presentation) =
          let selected = Library_browser.equal_filter filter model.filter in
          let control =
            View.button
-             ~style:(Library_style.selection_style ~selected ~tone:0xad97f2)
+             ~style:(Library_style.selection_style ~appearance ~selected ~tone:0xad97f2)
              ~on_click:(fun () -> action (fun () -> Rollup.filter t filter))
              label
          in
@@ -123,7 +122,7 @@ let warning message =
     message
 ;;
 
-let waiting_card ~resources ~open_row t rows known =
+let waiting_card ~appearance ~resources ~open_row t rows known =
   let waiting =
     List.filter rows ~f:(fun row ->
       Aggregate.can_open row && Option.is_some (Aggregate.permission row))
@@ -141,13 +140,17 @@ let waiting_card ~resources ~open_row t rows known =
       | Aggregate.Complete n | At_least n -> n
     in
     let actions =
-      [ button ~kind:Primary_button ~label:"Review request" (fun () ->
-          open_row row ~review:true)
+      [ Library_style.button
+          ~appearance
+          ~kind:Primary_button
+          ~label:"Review request"
+          (fun () -> open_row row ~review:true)
       ]
       @
       if total > 1 || not (List.is_empty rest)
       then
-        [ button
+        [ Library_style.button
+            ~appearance
             ~kind:Quiet
             ~label:("See all " ^ count known ^ " requests")
             (fun () -> action (fun () -> Rollup.filter t Needs_input))
@@ -164,7 +167,10 @@ let waiting_card ~resources ~open_row t rows known =
               ; Radius 12.
               ; Border_width 1.
               ; Border_color (rgb 0x5e485b)
-              ; Background (Theme.gradient ~angle:110. 0x34273a 0x292539)
+              ; Background
+                  (Library_appearance.request
+                     appearance
+                     (Theme.gradient ~angle:110. 0x34273a 0x292539))
               ])
          [ View.row
              ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
@@ -190,7 +196,7 @@ let matching_count (filter : Library_browser.filter) (page : Aggregate.presentat
   | Needs_input -> page.needs_input
 ;;
 
-let paging t view (model : Rollup.presentation) ~available =
+let paging t view ~appearance (model : Rollup.presentation) ~available =
   let next = model.has_next in
   if model.restart || model.previous || next
   then (
@@ -207,12 +213,14 @@ let paging t view (model : Rollup.presentation) ~available =
     [ View.row
         ~style:(style [ Gap (px 8.); Wrap Wrap; Align_items Center ])
         [ paragraph range
-        ; button
+        ; Library_style.button
+            ~appearance
             ~kind:Quiet
             ~disabled:(model.loading || not (model.restart || model.previous))
             ~label:(if model.restart then "First" else "Previous")
             (move (if model.restart then First else Previous))
-        ; button
+        ; Library_style.button
+            ~appearance
             ~kind:Quiet
             ~disabled:(model.loading || not next)
             ~label:"Next"
@@ -223,6 +231,7 @@ let paging t view (model : Rollup.presentation) ~available =
 ;;
 
 let render
+      ~appearance
       t
       view
       ~layout
@@ -250,8 +259,8 @@ let render
     then
       View.column
         ~style:(style [ Gap (px 8.) ])
-        [ filters t model; controls [ host_picker; search ] ]
-    else controls [ filters t model; host_picker; search ]
+        [ filters t ~appearance model; controls [ host_picker; search ] ]
+    else controls [ filters t ~appearance model; host_picker; search ]
   in
   let failures errors =
     List.map errors ~f:(fun ((source, error) : Aggregate.source * P.Error.t) ->
@@ -260,7 +269,8 @@ let render
       let action =
         match Aggregate.selection source, error.code with
         | Named profile, Interrupted ->
-          [ button
+          [ Library_style.button
+              ~appearance
               ~kind:Quiet
               ~label:("View " ^ label ^ " in Runtime hosts")
               (fun () -> view_host profile)
@@ -279,7 +289,7 @@ let render
             match error.code with
             | Permission_denied | Unauthenticated -> false
             | _ -> true))
-         (button ~kind:Quiet ~label:"Refresh" (fun () ->
+         (Library_style.button ~appearance ~kind:Quiet ~label:"Refresh" (fun () ->
             action (fun () -> Rollup.move t view Refresh))))
   in
   let details =
@@ -301,7 +311,7 @@ let render
           View.button_with_content
             ~key:(key ("library-match-" ^ Search.key item))
             ~accessible_name:label
-            ~style:(Theme.button_style ~kind:Quiet ~compact)
+            ~style:(Library_appearance.button_style appearance ~kind:Quiet ~compact)
             ~on_click:(fun () -> open_match item)
             (View.column
                ~style:(style [ Min_width (px 0.); Gap (px 4.); Align_items Start ])
@@ -321,8 +331,8 @@ let render
          else
            paragraph "No sessions match this search."
            :: List.map (Option.to_list clear_search) ~f:(fun clear ->
-             button ~kind:Quiet ~label:"Clear search" clear))
-      @ paging t view model ~available:(List.length rows)
+             Library_style.button ~appearance ~kind:Quiet ~label:"Clear search" clear))
+      @ paging t view ~appearance model ~available:(List.length rows)
     | None, None when model.loading -> [ paragraph "Checking the available runtimes…" ]
     | None, None -> []
     | None, Some page ->
@@ -333,6 +343,7 @@ let render
               open_row row ~review:attention)
           in
           Library_session_rows.session_row
+            ~appearance
             ~activity:(Aggregate.activity row)
             ~metadata:(workspace row)
             ~compact
@@ -355,15 +366,22 @@ let render
           | Complete _ | At_least _ -> false
         then
           [ paragraph "You’re caught up. There are no pending requests."
-          ; button ~kind:Quiet ~label:"Show all sessions" show_all
+          ; Library_style.button
+              ~appearance
+              ~kind:Quiet
+              ~label:"Show all sessions"
+              show_all
           ]
         else if attention
         then [ paragraph "No pending requests observed in this page." ]
         else if Library_browser.equal_filter model.filter Archived && not model.has_next
         then
           [ paragraph "No archived sessions in this view."
-          ; button ~kind:Quiet ~label:"Show all sessions" (fun () ->
-              action (fun () -> Rollup.filter t All))
+          ; Library_style.button
+              ~appearance
+              ~kind:Quiet
+              ~label:"Show all sessions"
+              (fun () -> action (fun () -> Rollup.filter t All))
           ]
         else [ paragraph "No sessions in this view." ]
       in
@@ -371,10 +389,10 @@ let render
       @ retry page.unavailable
       @ (if compact || List.is_empty rows
          then []
-         else [ Library_session_rows.table_header () ])
+         else [ Library_session_rows.table_header ~appearance ])
       @ rows
       @ empty
-      @ paging t view model ~available:(List.length rows)
+      @ paging t view ~appearance model ~available:(List.length rows)
   in
   let featured =
     if
@@ -384,7 +402,7 @@ let render
     then None
     else
       Option.bind model.page ~f:(fun page ->
-        waiting_card ~resources ~open_row t page.rows page.needs_input)
+        waiting_card ~appearance ~resources ~open_row t page.rows page.needs_input)
   in
   let count_label =
     Option.map model.page ~f:(fun page ->
@@ -401,6 +419,7 @@ let render
       | Configured _ | Embedded_workspace -> None)
   in
   Session_library.render_body
+    ~appearance
     ~resources
     ~layout
     ~workspace:workspace_name

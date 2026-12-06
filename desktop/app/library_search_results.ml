@@ -10,7 +10,6 @@ let pct = Length.percent_exn
 let style = Style.create_exn
 let heading = Library_style.heading
 let paragraph = Library_style.paragraph
-let button = Library_style.button
 let panel = Library_style.panel
 
 let search_text snippet =
@@ -20,7 +19,7 @@ let search_text snippet =
   prefix ^ text ^ suffix
 ;;
 
-let hit_row t hit =
+let hit_row t ~appearance hit =
   let source = P.Search_hit.snippet hit in
   let snippet = search_text source in
   let start =
@@ -58,14 +57,23 @@ let hit_row t hit =
          ; Width (pct 100.)
          ; Padding (px 8.)
          ; Border_top_width 1.
-         ; Border_color Theme.line
-         ])
+         ; Border_color (Library_appearance.line appearance ~normal:Theme.line)
+         ]
+       |> fun style ->
+       if appearance.Library_appearance.increase_contrast
+       then
+         Style.with_state_exn
+           style
+           Focused
+           [ Border_width 1.; Border_color (Library_appearance.focus appearance) ]
+       else style)
     ~on_click:(fun () -> Browser.preview t hit)
     text
   |> Or_error.ok_exn
 ;;
 
-let context_view t (data : Browser.hit) ~open_at =
+let context_view t ~appearance (data : Browser.hit) ~open_at =
+  let button = Library_style.button ~appearance in
   let target = P.Search_hit.history_id data.hit in
   let entries =
     List.map data.context ~f:(fun entry ->
