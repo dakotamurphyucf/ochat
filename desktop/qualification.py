@@ -25,6 +25,7 @@ BUNDLE = "OChat.app"
 BINARY = f"{BUNDLE}/Contents/MacOS/ochat-desktop"
 TARGET = "desktop/app/ochat_desktop.exe"
 LOCAL_CATALOG_CHECK = "@desktop/controller/test/desktop-local-catalog"
+EXECUTABLES_CHECK = "@desktop/executables/test/runtest"
 DRAFT_CHECKPOINT_CHECK = "@desktop/draft_checkpoint/test/runtest"
 CONVERSATION_DRAFT_CHECK = "@desktop/app/tests/desktop-conversation-draft-checkpoint"
 STUDIO_SOURCE_KIND_CHECK = "@desktop/studio/runtest-studio_source_kind"
@@ -173,7 +174,7 @@ def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smok
     targets = (TARGET,)
     if integrated:
         targets += (FIXTURE_TARGET, SESSION_FIXTURE_TARGET, STUDIO_SOURCE_KIND_CHECK,
-                    DRAFT_CHECKPOINT_CHECK, CONVERSATION_DRAFT_CHECK)
+                    DRAFT_CHECKPOINT_CHECK, EXECUTABLES_CHECK, CONVERSATION_DRAFT_CHECK)
     if check_local_catalog:
         targets += (LOCAL_CATALOG_CHECK,)
     run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", str(jobs),
