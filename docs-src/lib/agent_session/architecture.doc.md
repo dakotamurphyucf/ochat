@@ -2,6 +2,14 @@
 
 Single-writer session actors, immutable prompt/workspace revisions, runtime builders, workers, subscriptions, quotas and transitions. Commit state through the actor; keep blocking work outside it.
 
+The actor and transport notification readers use the same
+[bounded mailbox](../../../lib/agent_mailbox/agent_mailbox.mli).
+`Agent_session.Mailbox` preserves the public types and functions of
+`Agent_mailbox`. Clients that only need the queue can depend on
+`ochat.agent_mailbox` without linking the session actor. Closing the queue
+rejects new writes and wakes blocked readers. Readers drain queued commands
+in priority order before receiving the remaining transient updates.
+
 An unexpected request-handler exception terminates the actor. Its in-flight
 caller receives the original exception and backtrace, while queued and later
 requests receive `Server_shutting_down`. Cancellation of the actor owner follows

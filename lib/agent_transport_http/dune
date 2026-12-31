@@ -10,6 +10,7 @@
   piaf
   uutf
   ochat.agent_protocol
+  ochat.agent_mailbox
   ochat.agent_client
   ochat.agent_store
   ochat.agent_session

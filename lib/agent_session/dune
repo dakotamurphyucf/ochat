@@ -558,6 +558,7 @@
   ochat.chatml_local_roots
   ochat.chatml_git_host
   ochat.agent_protocol
+  ochat.agent_mailbox
   ochat.operator_authorization
   ochat.recovery_notes
   ochat.agent_store

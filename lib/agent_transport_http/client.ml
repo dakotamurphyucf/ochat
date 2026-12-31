@@ -12,7 +12,7 @@ type t =
   ; event_path : string
   ; close_path : string
   ; bearer_token : string option
-  ; notifications : Agent_protocol.Envelope.t Agent_session.Mailbox.t
+  ; notifications : Agent_protocol.Envelope.t Agent_mailbox.t
   ; mutex : Eio.Mutex.t
   ; control_mutex : Eio.Mutex.t
   ; mutable connection_id : string option
@@ -137,7 +137,7 @@ let response_result command request_id envelope =
 
 let fail_connection t =
   t.failed <- true;
-  Agent_session.Mailbox.close t.notifications
+  Agent_mailbox.close t.notifications
 ;;
 
 let retire_connection t =
@@ -148,7 +148,7 @@ let retire_connection t =
 ;;
 
 let push_notification t envelope =
-  if not (Agent_session.Mailbox.try_push t.notifications ~priority:Normal envelope)
+  if not (Agent_mailbox.try_push t.notifications ~priority:Normal envelope)
   then fail_connection t
 ;;
 
@@ -518,13 +518,13 @@ let request_trace_locked t ~max_request_bytes ~bound request =
       (closed_response_result ~name:"trace" ~error_within_bound:B.error_within_bound)
 ;;
 
-let next_notification t = Agent_session.Mailbox.pop t.notifications
+let next_notification t = Agent_mailbox.pop t.notifications
 
 let close_locked t =
   if not t.closed
   then (
     t.closed <- true;
-    Agent_session.Mailbox.close t.notifications;
+    Agent_mailbox.close t.notifications;
     Exn.protect
       ~finally:(fun () -> Client_lifetime.close t.lifetime)
       ~f:(fun () ->
@@ -652,7 +652,7 @@ let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity ~event
     ; event_path = prefix ^ "/v1/events"
     ; close_path = prefix ^ "/v1/connection"
     ; bearer_token
-    ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
+    ; notifications = Agent_mailbox.create ~capacity:notification_capacity
     ; mutex = Eio.Mutex.create ()
     ; control_mutex = Eio.Mutex.create ()
     ; connection_id = None

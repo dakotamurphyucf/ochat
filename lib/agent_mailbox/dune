@@ -1,0 +1,6 @@
+(library
+ (name agent_mailbox)
+ (public_name ochat.agent_mailbox)
+ (libraries core eio ochat.agent_protocol)
+ (preprocess
+  (pps ppx_jane)))
