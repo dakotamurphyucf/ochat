@@ -4610,16 +4610,18 @@ let select case =
 
 let run env ~case =
   require_core_method_coverage ();
-  Temporary_environment.with_
-    ~scenario:"cross-transport-conformance"
-    ~env
-    (fun environment ->
-       let selected = select case in
-       List.iter selected ~f:(fun (_name, test) -> test env environment);
-       print_s
-         [%sexp
-           { scenario = ("cross-transport-conformance" : string)
-           ; selected_case = (case : string option)
-           ; passed_cases = (List.map selected ~f:fst : string list)
-           }])
+  let selected = select case in
+  (* Each case owns its provider credentials. Some explicitly log out in order
+     to exercise the unavailable state across transports. *)
+  List.iter selected ~f:(fun (name, test) ->
+    Temporary_environment.with_
+      ~scenario:("cross-transport-" ^ name)
+      ~env
+      (fun environment -> test env environment));
+  print_s
+    [%sexp
+      { scenario = ("cross-transport-conformance" : string)
+      ; selected_case = (case : string option)
+      ; passed_cases = (List.map selected ~f:fst : string list)
+      }]
 ;;
