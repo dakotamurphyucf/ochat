@@ -1,22 +1,5 @@
 open Core
-
-type t =
-  | Locked of string option
-  | Missing of string
-  | Schema_too_new of int
-  | Migration_required of int
-  | Admission_capacity of Document_schema.Error.t
-  | Document of Document_schema.Error.t
-  | Framing of Frame.error
-  | Corrupt of string
-  | Io of
-      { operation : string
-      ; path : string
-      ; message : string
-      }
-[@@deriving sexp]
-
-let of_exn ~operation ~path exn = Io { operation; path; message = Exn.to_string exn }
+include Ochat_durable_file.Error
 
 let to_protocol_error = function
   | Locked owner ->

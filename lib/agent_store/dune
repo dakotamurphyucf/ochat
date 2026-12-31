@@ -144,6 +144,7 @@
   digestif
   mirage-crypto-rng
   ochat.private_storage
+  ochat.durable_file
   base64
   ochat.document_schema
   ochat.chatml_source

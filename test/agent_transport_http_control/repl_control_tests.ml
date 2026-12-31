@@ -176,7 +176,7 @@ module Repl_fixture = struct
           | exn -> raise exn));
       Eio.Switch.run (fun sw ->
         let connection =
-          Agent_transport_http.Client.connect
+          Agent_transport_http_client.Client.connect
             ~sw
             ~env
             ~uri:(Uri.of_string (sprintf "http://127.0.0.1:%d" port))

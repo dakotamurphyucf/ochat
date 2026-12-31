@@ -31,8 +31,10 @@ of `--local` and `--connect` is required.
 
 ## Subprocess integration
 
-OCaml embeddings can use `Agent_transport_stdio.Client.with_spawned` to own a
-trusted stdio child and its typed `Agent_client.Connection` in one Eio bracket.
+For a client-only OCaml embedding, link `ochat.agent_transport_stdio_client`.
+Use `Agent_transport_stdio_client.Client.with_spawned` to own a trusted stdio
+child and its typed `Agent_client.Connection` in one Eio bracket. Existing
+embeddings can keep the `Agent_transport_stdio.Client` alias.
 Configure finite line, notification, stderr-tail and shutdown-grace limits.
 The client keeps stderr out of NDJSON, correlates ordinary, Developer and REPL
 responses through the same bounded engine as the Unix socket client, and

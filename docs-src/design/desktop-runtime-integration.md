@@ -47,7 +47,10 @@ its lexical `with_local_host` bracket. Open a caller-owned physical connection
 with `connect_host`, on the host's domain. Reuse OChat workspace admission,
 permissions and configuration. Named daemon targets can use the same service
 boundary via initialized `Connection_profile.connect` (Unix socket or HTTP).
-An owned stdio child uses the lexical `with_spawned` bracket and its bounded
+The Desktop hosts library links `ochat.agent_transport_client`, which selects
+the HTTP or Unix client without importing the daemon. For an owned stdio
+child, link `ochat.agent_transport_stdio_client` and use the lexical
+`Agent_transport_stdio_client.Client.with_spawned` bracket and its bounded
 reader and reap rules. A named profile identifies a destination. Initialize
 validates physical host identity and capability selection. Authority continues
 to derive from the authenticated principal and current attachment on the host.

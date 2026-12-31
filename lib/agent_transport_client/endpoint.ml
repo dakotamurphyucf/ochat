@@ -147,7 +147,7 @@ let description = function
 
 let connect_socket ~sw ~env ~path ~notification_capacity =
   Result.try_with (fun () ->
-    Agent_transport_socket.Client.connect
+    Agent_transport_socket_client.Client.connect
       ~sw
       ~net:(Eio.Stdenv.net env)
       ~socket_path:path
@@ -163,9 +163,9 @@ let connect ?(probe_only = false) t ~sw ~env ~notification_capacity =
     match t with
     | Socket_endpoint { path } -> connect_socket ~sw ~env ~path ~notification_capacity
     | Http_endpoint { uri; bearer_token } when probe_only ->
-      Agent_transport_http.Client.connect_probe ~sw ~env ~uri ~bearer_token
+      Agent_transport_http_client.Client.connect_probe ~sw ~env ~uri ~bearer_token
     | Http_endpoint { uri; bearer_token } ->
-      Agent_transport_http.Client.connect
+      Agent_transport_http_client.Client.connect
         ~sw
         ~env
         ~uri

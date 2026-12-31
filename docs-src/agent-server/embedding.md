@@ -29,6 +29,30 @@ its current owner attachment and generation.
 
 ## Client integration
 
+Choose a Dune library for the role your process owns. Each client below
+returns or borrows an `Agent_client.Connection.t` and can be linked without
+session storage, dispatch, listeners, or the stdio gateway.
+
+| Client role | Dune library | Entry point |
+|---|---|---|
+| Named Unix or HTTP daemon | `ochat.agent_transport_client` | `Agent_transport_client.Connection_profile.connect_checked` |
+| HTTP RPC and SSE | `ochat.agent_transport_http_client` | `Agent_transport_http_client.Client.connect` |
+| Unix socket | `ochat.agent_transport_socket_client` | `Agent_transport_socket_client.Client.connect` |
+| Owned stdio subprocess | `ochat.agent_transport_stdio_client` | `Agent_transport_stdio_client.Client.with_spawned` |
+
+The original `ochat.agent_transport_http`, `ochat.agent_transport_socket` and
+`ochat.agent_transport_stdio` libraries still expose their server modules.
+Their `Client` modules alias the same client implementations. The HTTP
+library also retains its `Client_lifetime` alias. A program using
+`Agent_transport_stdio.Gateway` still needs the combined stdio library.
+
+A [saved profile](../../lib/agent_transport_client/connection_profile.mli)
+contains a destination, an optional server pin and an optional HTTP
+credential filename. Saving or loading a profile never reads the credential.
+`connect_checked` performs Initialize and closes a mismatched connection.
+The caller checks the authenticated principal and negotiated features before
+using a matching connection.
+
 The complete [compiled client](../examples/agent-server/clients/docs_example.ml)
 and its [Dune dependencies](../examples/agent-server/clients/dune) demonstrate:
 

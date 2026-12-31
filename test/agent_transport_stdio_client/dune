@@ -8,7 +8,7 @@
   ochat.agent_protocol
   ochat.agent_client
   ochat.agent_transport_ndjson
-  ochat.agent_transport_stdio)
+  ochat.agent_transport_stdio_client)
  (inline_tests)
  (preprocess
   (pps ppx_jane ppx_expect)))

@@ -10,7 +10,7 @@
   uri
   ochat.agent_client
   ochat.agent_protocol
-  ochat.agent_transport_http
+  ochat.agent_transport_http_client
   ochat.document_schema)
  (inline_tests)
  (preprocess

@@ -132,6 +132,13 @@ A hard process exit releases the old store, then reopening recovers the pending
 request and records the actual Interrupted Run settlement. The earlier unrelated
 provider work stays intact.
 
+The client-only `@test/agent_transport_profiles/runtest` suite checks
+private atomic replacement, server pins and the 65,536-byte document
+boundary. `@test/agent_transport_http_control/runtest` exercises an
+independent control request during a blocked HTTP command. For real daemon,
+stdio and cross-transport cases run `dune build @agent-e2e-transport-conformance`.
+Those scenarios also run under the broader `@agent-e2e-transports` gate.
+
 The ordinary `@test/agent_transport_stdio_client/runtest` suite runs a real
 Eio-owned child with separate stderr, checks bounded stderr retention and typed
 response correlation, and verifies concurrent close, partial-write cancellation,

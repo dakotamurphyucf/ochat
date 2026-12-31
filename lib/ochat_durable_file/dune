@@ -1,0 +1,5 @@
+(library
+ (name ochat_durable_file)
+ (public_name ochat.durable_file)
+ (libraries core core_unix cstruct optint eio eio.unix ochat.document_schema)
+ (preprocess (pps ppx_jane)))

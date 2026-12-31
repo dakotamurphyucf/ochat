@@ -1,16 +1,32 @@
 (library
+ (name agent_transport_stdio_client)
+ (public_name ochat.agent_transport_stdio_client)
+ (modules client)
+ (libraries
+  core
+  eio
+  cstruct
+  eio.unix
+  ochat.agent_transport_ndjson
+  ochat.agent_client
+  ochat.agent_protocol)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
  (name agent_transport_stdio)
  (public_name ochat.agent_transport_stdio)
- (modules server gateway client)
- (libraries ochat.operator_authorization
+ (modules agent_transport_stdio gateway server)
+ (libraries
+  ochat.operator_authorization
+  ochat.agent_transport_stdio_client
   core
   eio
   eio.unix
-  cstruct
+  jsonaf
   ochat.agent_protocol
   ochat.agent_client
   ochat.agent_session
-  ochat.agent_transport_ndjson
   ochat.agent_server)
  (preprocess
   (pps ppx_jane)))

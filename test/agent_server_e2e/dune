@@ -238,7 +238,7 @@
     (run %{exe:agent_server_e2e.exe} --scenario daemon-smoke)))))
 
 (rule
- (alias agent-e2e-transports)
+ (aliases agent-e2e-transports agent-e2e-transport-conformance)
  (action
   (setenv
    OCHAT_E2E_ARTIFACT_ROOT
