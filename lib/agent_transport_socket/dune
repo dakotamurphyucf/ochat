@@ -1,20 +1,32 @@
 (library
+ (name agent_transport_socket_client)
+ (public_name ochat.agent_transport_socket_client)
+ (modules client)
+ (libraries
+  core
+  eio
+  ochat.agent_transport_ndjson
+  ochat.agent_client
+  ochat.agent_protocol)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
  (name agent_transport_socket)
  (public_name ochat.agent_transport_socket)
- (modules peer_credentials server client)
+ (modules agent_transport_socket peer_credentials server)
  (foreign_stubs
   (language c)
   (names peer_credentials_stubs))
- (libraries ochat.operator_authorization
+ (libraries
+  ochat.operator_authorization
+  ochat.agent_transport_socket_client
   core
   digestif
   eio
   eio.unix
   ochat.agent_protocol
-  ochat.agent_client
-  ochat.agent_session
   ochat.agent_server
-  ochat.agent_transport_ndjson
   ochat.agent_transport_stdio)
  (preprocess
   (pps ppx_jane)))

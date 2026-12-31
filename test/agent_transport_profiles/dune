@@ -1,0 +1,14 @@
+(library
+ (name agent_transport_profile_tests)
+ (modules profile_tests)
+ (libraries
+  core
+  eio
+  eio_main
+  mirage-crypto-rng.unix
+  ochat.agent_protocol
+  ochat.agent_transport_client
+  ochat.document_schema)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane ppx_expect)))

@@ -228,7 +228,7 @@ let of_document ~home document =
 let store_error error =
   Agent_protocol.Error.create
     Persistence_error
-    ~message:(Sexp.to_string_hum ([%sexp_of: Agent_store.Store_error.t] error))
+    ~message:(Sexp.to_string_hum ([%sexp_of: Ochat_durable_file.Error.t] error))
     ~retryable:false
     ()
 ;;
@@ -243,7 +243,7 @@ let load ~home ~env ~path =
         (Agent_protocol.Error.invalid_request "connection profile path must be absolute")
   in
   let%bind contents =
-    Agent_store.Durable_file.load_bounded ~env ~path ~max_bytes:65536
+    Ochat_durable_file.load_bounded ~env ~path ~max_bytes:65536
     |> Result.map_error ~f:store_error
   in
   let%bind document =
@@ -269,10 +269,6 @@ let save t ~env ~path =
     Error
       (Agent_protocol.Error.invalid_request "connection profile exceeds its byte bound")
   else
-    Agent_store.Durable_file.replace
-      ~env
-      ~durability:Flush_file_and_directory
-      ~path
-      contents
+    Ochat_durable_file.replace ~env ~durability:Flush_file_and_directory ~path contents
     |> Result.map_error ~f:store_error
 ;;

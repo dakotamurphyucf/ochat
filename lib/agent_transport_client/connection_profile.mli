@@ -92,7 +92,10 @@ val of_document
 
 (** Explicit nonsecret profile file operations through Eio. Save atomically
     replaces the selected file and preserves restored unknown fields.
-    Paths must be absolute; credentials are neither loaded nor stored here. *)
+    The document is limited to 65,536 bytes on both read and write. Replacement
+    uses a private file (mode 0600) and syncs the file and its directory. A
+    directory sync failure can be reported after replacement. Paths must be
+    absolute. These operations do not open the referenced credential file. *)
 val load
   :  home:string option
   -> env:Eio_unix.Stdenv.base

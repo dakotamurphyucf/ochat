@@ -18,7 +18,7 @@ type decoded =
       }
   | Incomplete_tail of { offset : int }
 
-type error =
+type error = Ochat_durable_file.Error.frame_error =
   | Invalid_offset of int
   | Invalid_magic
   | Unsupported_version of int

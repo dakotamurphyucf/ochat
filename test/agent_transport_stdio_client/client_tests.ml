@@ -1,6 +1,6 @@
 open! Core
 module P = Agent_protocol
-module Child = Agent_transport_stdio.Client
+module Child = Agent_transport_stdio_client.Client
 
 let ok = function
   | Ok value -> value

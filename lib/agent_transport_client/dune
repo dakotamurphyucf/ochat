@@ -9,9 +9,9 @@
   uri
   ochat.agent_protocol
   ochat.document_schema
-  ochat.agent_store
+  ochat.durable_file
   ochat.agent_client
-  ochat.agent_transport_http
-  ochat.agent_transport_socket)
+  ochat.agent_transport_http_client
+  ochat.agent_transport_socket_client)
  (preprocess
   (pps ppx_jane)))

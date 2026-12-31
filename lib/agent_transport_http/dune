@@ -1,17 +1,39 @@
 (library
+ (name agent_transport_http_client)
+ (public_name ochat.agent_transport_http_client)
+ (modules client client_lifetime)
+ (libraries
+  core
+  eio
+  cstruct
+  eio.unix
+  jsonaf
+  piaf
+  uri
+  ochat.agent_mailbox
+  ochat.document_schema
+  ochat.agent_client
+  ochat.agent_protocol)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
  (name agent_transport_http)
  (public_name ochat.agent_transport_http)
- (modules request_contract rpc_body server client_lifetime client)
- (libraries ochat.operator_authorization
+ (modules agent_transport_http request_contract rpc_body server)
+ (libraries
+  ochat.operator_authorization
+  ochat.agent_transport_http_client
   core
+  cstruct
   digestif
   eio
   eio.unix
+  jsonaf
   piaf
+  uri
   uutf
   ochat.agent_protocol
-  ochat.agent_mailbox
-  ochat.agent_client
   ochat.agent_store
   ochat.agent_session
   ochat.agent_server)
