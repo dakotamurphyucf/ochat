@@ -1211,9 +1211,9 @@ let implementation_sources =
   ; ( "lib/agent_client/in_memory.ml"
     , "c2729b79245910c4b772535bb5bc71028380b9ce01f57181b8078283e9e4f204" )
   ; ( "lib/agent_transport_http/client.ml"
-    , "01a26b9af2fac9eaa2b285c2670eb96206a6dabbc9fe398230aac17c8b3beb0d" )
+    , "3faa0bb4e7ccb0b1913c420d8ced2c393f5c2ca0380174f894e03d9736ad49aa" )
   ; ( "lib/agent_transport_ndjson/client.ml"
-    , "d0455e5ec03f882f1dc249eee5d571df3cef7f916b0c6dfbb8447e825c2db0a4" )
+    , "b0520ee7c4f06240b0c8d6fb6387b50a8cfd5f31439e45985fbf5ead06ab7bd5" )
   ; ( "lib/agent_transport_stdio/gateway.ml"
     , "552d07ffc9ddd233166ac927be974e6193bd8bd76f7e2928d2911b5481ce1029" )
   ; ( "lib/agent_server/developer_startup_configuration.ml"

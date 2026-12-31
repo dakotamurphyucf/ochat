@@ -4,7 +4,7 @@ open Fixtures
 let%expect_test "idle mailbox reads cancel without closing or consuming the next item" =
   Eio_main.run (fun env ->
     Eio.Switch.run (fun sw ->
-      let mailbox = Agent_session.Mailbox.create ~capacity:2 in
+      let mailbox : int Agent_mailbox.t = Agent_session.Mailbox.create ~capacity:2 in
       Eio.Fiber.fork_daemon ~sw (fun () ->
         Eio.Time.sleep (Eio.Stdenv.clock env) 2.;
         Agent_session.Mailbox.close mailbox;

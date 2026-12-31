@@ -59,7 +59,7 @@ type state =
   ; close_flows : unit -> unit
   ; writer_mutex : Eio.Mutex.t
   ; state_mutex : Eio.Mutex.t
-  ; notifications : Agent_protocol.Envelope.t Agent_session.Mailbox.t
+  ; notifications : Agent_protocol.Envelope.t Agent_mailbox.t
   ; mutable pending : (Request_id.t, pending, Request_id.comparator_witness) Map.t
   ; mutable next_request_id : int64
   ; max_line_length : int
@@ -101,7 +101,7 @@ let resolve_all t failure =
     | Developer pending -> Eio.Promise.resolve pending.resolver (Error failure)
     | Repl pending -> Eio.Promise.resolve pending.resolver (Error failure)
     | Trace pending -> Eio.Promise.resolve pending.resolver (Error failure));
-  Agent_session.Mailbox.close t.notifications
+  Agent_mailbox.close t.notifications
 ;;
 
 let close_internal t =
@@ -194,7 +194,7 @@ let handle_envelope t envelope ~raw_result_bytes ~raw_error_bytes =
   | Agent_protocol.Envelope.Response response ->
     handle_response t response ~raw_result_bytes ~raw_error_bytes
   | Notification _ as envelope ->
-    if not (Agent_session.Mailbox.try_push t.notifications ~priority:Normal envelope)
+    if not (Agent_mailbox.try_push t.notifications ~priority:Normal envelope)
     then close_internal t
   | Request _ -> close_internal t
 ;;
@@ -421,7 +421,7 @@ let request_trace t ~max_request_bytes ~bound request =
     ~max_request_bytes:(Some max_request_bytes)
 ;;
 
-let next_notification t = Agent_session.Mailbox.pop t.notifications
+let next_notification t = Agent_mailbox.pop t.notifications
 
 let transport t =
   Agent_client.Transport.create_with_developer_repl_trace
@@ -453,7 +453,7 @@ let create
       ; close_flows
       ; writer_mutex = Eio.Mutex.create ()
       ; state_mutex = Eio.Mutex.create ()
-      ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
+      ; notifications = Agent_mailbox.create ~capacity:notification_capacity
       ; pending = Map.empty (module Request_id)
       ; next_request_id = 1L
       ; max_line_length

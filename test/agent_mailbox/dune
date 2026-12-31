@@ -1,0 +1,6 @@
+(library
+ (name agent_mailbox_tests)
+ (libraries core eio eio_main ochat.agent_mailbox ochat.agent_protocol)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane ppx_expect)))
