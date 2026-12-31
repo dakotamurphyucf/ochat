@@ -1,0 +1,5 @@
+(library
+ (name ochat_desktop_executables)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core digestif eio eio.unix optint ochat.document_schema ochat.private_storage)
+ (preprocess (pps ppx_jane)))

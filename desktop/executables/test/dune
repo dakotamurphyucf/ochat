@@ -1,0 +1,6 @@
+(library
+ (name desktop_executables_tests)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core eio eio_main expect_test_helpers_core ochat_desktop_executables)
+ (inline_tests)
+ (preprocess (pps ppx_jane ppx_expect)))
